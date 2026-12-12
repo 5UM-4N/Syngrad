@@ -2642,9 +2642,9 @@ class SubstrateRPCClient:
         return self._submit_call(call, keypair=self._signer)
 
     def get_dataset_commitment(
-        self, task_id: int, account: str | None = None
+        self, task_id: int, account: str | None = None, *, block_hash: str | None = None
     ) -> dict[str, Any] | None:
-        """The live S2 dataset commitment for `(task, account)`, or `None`.
+        """The live or snapshot-pinned S2 dataset commitment for `(task, account)`, or `None`.
 
         `None` means the worker is UNAUDITABLE for this task, not that it
         passes: without a pre-commitment a selected worker can fabricate a
@@ -2652,11 +2652,16 @@ class SubstrateRPCClient:
         """
         target = self._resolve_account_id(account) if account else self.account_id
         stored = self._query_value(
-            "TaskRegistry", "WorkerDatasetCommitments", [int(task_id), target]
+            "TaskRegistry", "WorkerDatasetCommitments", [int(task_id), target],
+            block_hash=block_hash,
         )
         if not stored:
             return None
         entry = stored if isinstance(stored, dict) else dict(stored)
+        if block_hash is not None:
+            for key in ("effective_from_epoch", "n_records"):
+                if type(entry.get(key)) is not int or entry[key] <= 0:
+                    raise ConnectionError(f"invalid finalized dataset {key}")
         previous = entry.get("previous")
         return {
             "data_root": bytes(_hash32_bytes(entry["data_root"])),

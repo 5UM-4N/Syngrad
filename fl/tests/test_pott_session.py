@@ -554,3 +554,61 @@ def test_reveal_refuses_hashes_that_do_not_rebuild_the_committed_leaves(tmp_path
     session._store.put(transcript)
     with pytest.raises(LookupError, match="do not rebuild its committed leaf"):
         session.build_audit_reveal(3, [0])
+
+
+def test_worker_waits_for_pinned_dataset_before_training(tmp_path):
+    from types import SimpleNamespace
+
+    from flchain_fl.worker import _finalized_round_wait_reason
+
+    session = _session(tmp_path)
+    loader = PrfIndexLoader(_ListDataset(128), seed=bytes(32), batch_size=2)
+    root, count = session.compute_data_root(loader)
+    entry = dict(data_root=root, n_records=count, effective_from_epoch=2)
+    authority = dict(task_epoch=1, finalized_head="head1")
+    seen = []
+
+    def dataset(task, *, block_hash):
+        seen.append((task, block_hash))
+        return entry
+
+    client = SimpleNamespace(
+        get_finalized_receipt_authority=lambda *_args, **_kwargs: authority,
+        get_dataset_commitment=dataset,
+    )
+
+    def wait(steps=50):
+        return _finalized_round_wait_reason(
+            client, 1, 0, authority["task_epoch"],
+            pott_session=session, steps=steps, loader=loader,
+        )
+
+    assert "epoch 2" in wait()
+    authority.update(task_epoch=2, finalized_head="head2")
+    assert wait() is None
+    assert seen == [(1, "head1"), (1, "head2")]
+    assert wait(64) is None
+    assert "130 samples" in wait(65)
+    assert not loader.step_indices
+    for key, bad in (
+        ("data_root", bytes(32)),
+        ("n_records", True),
+        ("n_records", 127),
+        ("effective_from_epoch", False),
+        ("effective_from_epoch", 0),
+    ):
+        saved = entry[key]
+        entry[key] = bad
+        assert wait() is not None
+        entry[key] = saved
+    entry = None
+    assert wait() is not None
+
+    def unavailable(*args, **kwargs):
+        raise ConnectionError("offline")
+
+    client.get_dataset_commitment = unavailable
+    assert "unavailable" in wait()
+    authority.pop("finalized_head")
+    assert "incomplete" in wait()
+    assert not loader.step_indices
