@@ -11,11 +11,9 @@
 # install the fixed release wheels, with PyTorch limited to the worker role.
 # Native Python installation is an explicitly acknowledged convenience path;
 # production uses the role image by manifest digest. Ordinary setup never
-# invokes cargo or maturin. Developers may explicitly use
-# the source path with:
-#
-#   $env:FLCHAIN_BUILD_FROM_SOURCE = "1"
-#   .\scripts\setup.ps1
+# invokes cargo or maturin. FLCHAIN_BUILD_FROM_SOURCE=1 only builds the
+# Python components here. For an unpublished node, use the WSL2 or local
+# Docker build in README.md. The Python quick start needs no Docker.
 # Keep this file ASCII: Windows PowerShell 5.1 misreads UTF-8 without a BOM.
 
 $ErrorActionPreference = "Stop"
@@ -51,7 +49,7 @@ $InstallReceipt = Join-Path $VenvDir ".flchain-install-receipt.json"
 $Version = if ($env:FLCHAIN_VERSION) { $env:FLCHAIN_VERSION } else { "v0.5.0" }
 $BuildFromSource = if ($env:FLCHAIN_BUILD_FROM_SOURCE) { $env:FLCHAIN_BUILD_FROM_SOURCE } else { "0" }
 $NativePythonConvenience = if ($env:FLCHAIN_NATIVE_PYTHON_CONVENIENCE) { $env:FLCHAIN_NATIVE_PYTHON_CONVENIENCE } else { "0" }
-$NativeTorchVersion = "2.10.0"
+$NativeTorchVersion = "2.13.0"
 $TorchCpuIndex = "https://download.pytorch.org/whl/cpu"
 $ReleaseBaseUrl = if ($env:FLCHAIN_RELEASE_BASE_URL) {
     $env:FLCHAIN_RELEASE_BASE_URL.TrimEnd("/")
@@ -146,7 +144,14 @@ function Assert-ReleaseUrl([string]$Uri) {
 
 function Invoke-ReleaseDownload([string]$Uri, [string]$Destination) {
     Assert-ReleaseUrl $Uri
-    Invoke-WebRequest -Uri $Uri -OutFile $Destination -UseBasicParsing -TimeoutSec 60 | Out-Null
+    try {
+        Invoke-WebRequest -Uri $Uri -OutFile $Destination -UseBasicParsing -TimeoutSec 60 | Out-Null
+    } catch {
+        if ($_.Exception.Response.StatusCode -eq 404) {
+            throw "Syngrad $Version release asset unavailable (HTTP 404). See README.md for the Python quick start or build the node locally with WSL2 or Docker. No fallback version was selected."
+        }
+        throw
+    }
     if (-not (Test-Path -LiteralPath $Destination) -or (Get-Item -LiteralPath $Destination).Length -eq 0) {
         throw "release download was empty: $Uri"
     }
@@ -475,7 +480,7 @@ function Doctor {
 
         if (Test-Path $VenvPython) {
             Ok "venv: $VenvDir"
-            $modules = @("flchain_fl", "substrateinterface", "grpc", "flchain_privacy", "numpy")
+            $modules = @("flchain_fl", "flchain_fl._substrate", "grpc", "flchain_privacy", "numpy")
             if ($Role -eq "worker") { $modules += "torch" }
             foreach ($module in $modules) {
                 & $VenvPython -I -c "import $module" 2>$null

@@ -1,10 +1,37 @@
 # Changelog
 
-All notable changes to FLChain are documented in this file.
+All notable changes to Syngrad (formerly FLChain) are documented in this file.
 
 Version tags use the `vX.Y.Z` format.
 
 ## [Unreleased]
+
+### Dependency security
+
+- Upgrade the node to Wasmtime 36.0.24, Hickory 0.26.4 and patched networking
+  dependencies. Update PyO3 to 0.29.3 and rpassword to 7.5.5.
+- Replace python-ecdsa in the Substrate client and upgrade cryptography,
+  Flower, Transformers and CPU PyTorch. See [compatibility notes](docs/COMPAT.md)
+  for the client import change, CPU qualification and calibration requirements.
+- Check known affected versions in the Cargo, Python and Docker locks in CI.
+  Source the CPU wheel from PyTorch and updated support packages from PyPI.
+- Pin Node 24 actions, update trie-db to 0.30.1 and point the WASM builder
+  at the workspace lock when the target directory is outside the checkout.
+
+### Source quick start and release checks
+
+- Document a Python-only dropout demo and separate local builds from
+  unpublished binaries. The demo now requires the specific commitment rejection
+  and propagates transport failures.
+- Fix parsing of the reusable macOS wheel check. CI lints workflows, verifies
+  the lock and runs the demo against minimum dependencies on Windows and Linux.
+- Keep schema and lock bytes at LF on checkout, handle older CRLF locks in the
+  distribution self-test and require protobuf 6.31.1 or newer. Refresh the lock
+  to include the GCS extra.
+- Check installer and publisher identities together. Validate the no-reward
+  genesis and protocol before tagging. No runtime or wire changes. The updated
+  wheel guidance in `secure_agg.py` affects the source fingerprint, so derive
+  calibration evidence from the exact build being deployed.
 
 ### Audit-risk fixes (runtime 53 / FL 13)
 
