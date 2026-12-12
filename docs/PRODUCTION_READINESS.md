@@ -672,8 +672,21 @@ appear. An RPC failure or unreadable evidence fails the run.
 Run `SMOKE_EMPTY_EPOCH=1 SMOKE_TIMEOUT_SECONDS=600 bash scripts/three_daemon_smoke.sh`
 with a local source build as in the live workflow. Stop it with
 `bash scripts/three_daemon_smoke.sh down`. The regular successful round
-variants use permissive development genesis. A full strict round with a
-calibrated policy and independent audit committee still needs separate
+variants use permissive development genesis.
+
+The positive control is `SMOKE_STRICT_POTT=1 SMOKE_TIMEOUT_SECONDS=750 bash scripts/three_daemon_smoke.sh`.
+Use a separate fresh run after stopping the previous one. This variant
+uses a zero reward budget, a halted chain and separate worker state.
+It requires three bound epoch-two submissions plus an attested checkpoint,
+loss report and signed receipts. Each demo worker has 128 records and trains
+50 steps of two records. The total sample count must fit the on-chain
+record count. For a deployment, select a calibrated profile and a large
+enough dataset for the entire difficulty range before assignment. A worker
+that cannot prove dataset eligibility waits before training. Never erase
+pending privacy or submission state to bypass recovery.
+
+The strict development policy carries an uncalibrated manifest marker.
+A calibrated policy and independent audit committee still need separate
 acceptance. See [ADR 0089](adr/0089-spec54-revalidation.md).
 
 ## C. Launch-shape dependent

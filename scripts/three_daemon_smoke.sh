@@ -25,6 +25,8 @@
 #   3. multi-shard only: task.epoch advanced past 1 — the all-shards epoch
 #      barrier (spec 21/22) actually fired.
 #
+# SMOKE_STRICT_POTT=1 requires the empty epoch to recover and then completes
+# a real, transcript-bound three-worker round with rewards halted.
 # SMOKE_EMPTY_EPOCH=1 replaces the round pipeline with the dedicated
 # spec-46 recovery acceptance: workers are registered and the task is
 # Assigned, but no worker daemon ever runs, so epoch 1 produces zero
@@ -58,6 +60,22 @@ TIMEOUT_SECONDS="${SMOKE_TIMEOUT_SECONDS:-420}"
 STREAMING="${SMOKE_STREAMING:-0}"
 EMPTY_EPOCH="${SMOKE_EMPTY_EPOCH:-0}"
 SMOKE_MODEL="${SMOKE_MODEL:-demo-v2}"
+export SMOKE_STRICT_POTT="${SMOKE_STRICT_POTT:-0}"
+export FLCHAIN_STRICT_DEV_GENESIS=0
+TASK_OPTIONS=(--min-steps 8)
+if [[ "$EMPTY_EPOCH" == 1 || "$SMOKE_STRICT_POTT" == 1 ]]; then
+  export FLCHAIN_STRICT_DEV_GENESIS=1
+  TASK_OPTIONS=(--min-steps 50 --reward-budget 0)
+  # demo-v2 has 128 records. The chain caps total samples by the dataset.
+  export BATCH_SIZE=2
+fi
+if [[ "$SMOKE_STRICT_POTT" == 1 ]]; then
+  if [[ "$EMPTY_EPOCH" == 1 || "$SMOKE_MODEL" != demo-v2 || "${SMOKE_NUM_SHARDS:-1}" != 1 ]]; then
+    echo "strict PoTT smoke requires one demo-v2 shard and active workers" >&2
+    exit 1
+  fi
+  export FLCHAIN_POTT=1
+fi
 export WORKER_MODEL="$SMOKE_MODEL"
 export MODEL_HASH="$SMOKE_MODEL"
 RECEIPT_ROOT="$RUN_DIR/receipts"
@@ -188,11 +206,11 @@ rm -f "$FLCHAIN_UNMASK_RELAY_STATE_FILE" "$FLCHAIN_AGGREGATOR_ROUND_STATE_FILE" 
   "$FLCHAIN_AGGREGATOR_ROUND_STATE_FILE-shm" "$AGGREGATOR_STATE_FILE"
 mkdir -p "$RECEIPT_ROOT" "$RUN_DIR/worker-state" "$PRIVATE_STATE_DIR"
 chmod 700 "$RECEIPT_ROOT" "$RUN_DIR/worker-state" "$PRIVATE_STATE_DIR"
-FLCHAIN_STRICT_DEV_GENESIS="$EMPTY_EPOCH" bash "$ROOT_DIR/scripts/local_testnet.sh" up
+bash "$ROOT_DIR/scripts/local_testnet.sh" up
 
 # 3. Create the V2Sketch task (idempotent: an existing identical task is
 #    validated and accepted by deploy_task's read-back).
-# --min-steps 8: the on-chain minimum overrides the worker's LOCAL_STEPS,
+# The on-chain minimum overrides the worker's LOCAL_STEPS,
 # and the default 50 steps at the default DP_SIGMA=0.8 projects a
 # per-round epsilon (~167) beyond DP_TARGET_EPSILON=100 — the worker's DP
 # policy then (correctly) refuses to train at all.
@@ -200,7 +218,7 @@ env CHAIN_ALLOW_DEV_KEYS=1 CHAIN_SIGNER_URI=//Alice CHAIN_SUDO_URI=//Alice \
   "$PYTHON_BIN" "$ROOT_DIR/scripts/deploy_task.py" \
   --rpc "$WS_URL" --task-id "$TASK_ID" \
   --num-shards "$NUM_SHARDS" --threshold "$SHARD_THRESHOLD" \
-  --model "$SMOKE_MODEL" --min-steps 8
+  --model "$SMOKE_MODEL" "${TASK_OPTIONS[@]}"
 
 # 4. Bond the aggregator (leader identity) + tight round cadence.
 ACTIVE_SIGNERS=("${WORKER_SIGNERS[@]:0:$WORKERS}")
@@ -251,7 +269,7 @@ except Exception as exc:
 
 # Register every TaskRegistry worker synchronously before assignment. Starting
 # daemons first used to hide an impossible schedule behind a 10-minute timeout.
-if os.environ["SMOKE_EMPTY_EPOCH"] == "1":
+if os.environ["FLCHAIN_STRICT_DEV_GENESIS"] == "1":
     from scripts.strict_pott_smoke import fingerprint
     declared = fingerprint(os.environ["SMOKE_MODEL"])
 for signer in signers:
@@ -268,7 +286,7 @@ for signer in signers:
             max_concurrent_shards=1,
         ),
     )
-    if os.environ["SMOKE_EMPTY_EPOCH"] == "1":
+    if os.environ["FLCHAIN_STRICT_DEV_GENESIS"] == "1":
         worker_chain.set_worker_runtime_fingerprints([declared])
     account = Keypair.create_from_uri(signer).ss58_address
     try:
@@ -329,7 +347,7 @@ if isinstance(sketch, dict) and "Some" in sketch:
     sketch = sketch["Some"]
 sketch_dim = int(sketch.get("sketch_dim", 0)) if isinstance(sketch, dict) else 0
 trainer = build_trainer(
-    os.environ["SMOKE_MODEL"], batch_size=8, max_grad_norm=0.0008
+    os.environ["SMOKE_MODEL"], batch_size=int(os.environ.get("BATCH_SIZE", "8")), max_grad_norm=0.0008
 )
 if bool(getattr(trainer, "adapter_only", False)):
     vector, _ = flatten_trainable_state(trainer.model)
@@ -375,8 +393,8 @@ if os.environ["SMOKE_EMPTY_EPOCH"] == "1":
         raise SystemExit("empty-epoch setup has malformed block metadata")
     if not (0 <= started <= number < started + grace) or grace < 1:
         raise SystemExit("empty-epoch setup must finish before the grace deadline")
-    if transcript is not True or query("FlPow", "RequirePayloadRoot") is not True:
-        raise SystemExit("missing strict dev genesis gates")
+    from scripts.strict_pott_smoke import check_gates
+    check_gates(controller, head)
     if query("FlPow", "DefaultAuditPolicy") is None:
         raise SystemExit("missing dev audit policy")
     from scripts.strict_pott_smoke import check_admission
@@ -462,6 +480,7 @@ for ((i = 1; i <= WORKERS; i++)); do
     FLCHAIN_THRESHOLD_UNMASK=1 \
     FLCHAIN_THRESHOLD_UNMASK_STATE_DIR="$WORKER_STATE_DIR/threshold" \
     FLCHAIN_RECEIPT_DIR="$RECEIPT_ROOT/worker-$i" \
+    FLCHAIN_POTT_DIR="$WORKER_STATE_DIR/pott" \
     FLCHAIN_DP_STATE_FILE="$WORKER_STATE_DIR/dp-accountant.json" \
     FLCHAIN_VRF_SEED_FILE="$WORKER_STATE_DIR/vrf.seed" \
     FLCHAIN_PREPARED_PAYLOAD_DIR="$WORKER_STATE_DIR/prepared-payloads" \
@@ -563,9 +582,8 @@ while time.monotonic() < deadline:
                 from flchain_fl.chain_client import _hash32_bytes
                 if list(_hash32_bytes(entry["data_root"])) != baseline["dataset_root"]:
                     raise SystemExit("dataset changed during recovery")
-                for gate in ("RequireTranscript", "RequirePayloadRoot"):
-                    if query_at(snapshot, "FlPow", gate) is not True:
-                        raise SystemExit(f"{gate} disabled during recovery")
+                from scripts.strict_pott_smoke import check_gates
+                check_gates(chain, snapshot)
             from scripts.strict_pott_smoke import check_admission
             check_admission(after, 2, baseline["worker"])
             empty_state(chain._get_finalized_head_hash())
@@ -599,7 +617,14 @@ task_id = int(os.environ["TASK_ID"])
 shards = [int(raw) for raw in os.environ["SMOKE_SHARDS"].split(",") if raw.strip()]
 deadline = time.time() + float(os.environ["SMOKE_TIMEOUT_SECONDS"])
 last = ""
+bound_head = None
 while time.time() < deadline:
+    if os.environ["SMOKE_STRICT_POTT"] == "1" and bound_head is None:
+        from scripts.strict_pott_smoke import strict_cohort_ready
+        current = chain._get_finalized_head_hash()
+        if strict_cohort_ready(chain, task_id, current):
+            bound_head = current
+            print({"strict_transcripts": 3, "epoch": 2, "finalized_head": current}, flush=True)
     per_shard: dict[int, dict] = {}
     for shard in shards:
         checkpoint = chain.get_canonical_checkpoint(task_id, shard_index=shard)
@@ -629,6 +654,12 @@ while time.time() < deadline:
     if all(
         info["checkpoint"] is not None and info["reports"] for info in per_shard.values()
     ):
+        if os.environ["SMOKE_STRICT_POTT"] == "1":
+            from scripts.strict_pott_smoke import check_gates
+            if bound_head is None:
+                time.sleep(3)
+                continue
+            check_gates(chain, chain._get_finalized_head_hash())
         # Multi-shard: the barrier must have advanced the training epoch
         # past 1 (each shard finalized round 1 for epoch 1).
         epoch = int(chain.get_task_epoch(task_id))

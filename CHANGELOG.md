@@ -11,7 +11,8 @@ Version tags use the `vX.Y.Z` format.
 - Align the Linux CPU compute lock with Python 3.12 and check the offline
   general image and the Windows replay fixture in CI.
 - Fix runtime declarations for worker and verifier accounts using the
-  node's bounded-vector metadata. Run CUDA tie routing on the model device.
+  node's bounded-vector metadata. Wait for finalized dataset eligibility and
+  sample capacity before new PoTT V2 work. Run CUDA tie routing on the model device.
   Rebuild and requalify profiles before use.
 - Check strict development-chain admission across the empty first epoch,
   selective disclosure, spec 54 arithmetic and bounded lifecycle invariants.

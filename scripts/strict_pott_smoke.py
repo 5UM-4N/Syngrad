@@ -18,9 +18,9 @@ from flchain_fl.runtime_profile import (
 
 def fingerprint(model: str) -> bytes:
     profile = build_runtime_profile(
-        build_trainer(model, batch_size=8, max_grad_norm=0.0008),
+        build_trainer(model, batch_size=2, max_grad_norm=0.0008),
         model_name=model,
-        batch_size=8,
+        batch_size=2,
         max_grad_norm=0.0008,
         scale_log2=16,
     )
@@ -75,3 +75,40 @@ def check_admission(task: dict, epoch: int, account: str) -> None:
         print({"strict_admission": expected, "epoch": epoch}, flush=True)
     else:
         raise RuntimeError(f"incomplete submission accepted at epoch {epoch}")
+
+
+def check_gates(chain: SubstrateRPCClient, head: str) -> None:
+    for module, key in (
+        ("FlPow", "RequireTranscript"),
+        ("FlPow", "RequirePayloadRoot"),
+        ("ComputeGovernance", "RewardsHalted"),
+    ):
+        if chain._query_value(module, key, block_hash=head) is not True:
+            raise RuntimeError(f"strict development gate {key} unavailable or disabled")
+
+
+def strict_cohort_ready(chain: SubstrateRPCClient, task_id: int, head: str) -> bool:
+    """Require one bound, finalized submission per assigned worker in epoch two."""
+    check_gates(chain, head)
+    assignments = chain._query_value(
+        "TaskRegistry", "TaskAssignments", [task_id], block_hash=head
+    )
+    assigned = {str(a["worker_id"]) for a in assignments if a["shard_index"] == 0}
+    if len(assigned) != 3:
+        raise RuntimeError("strict smoke requires three assigned workers")
+    seen = set()
+    for record in chain.list_commitments(task_id, block_hash=head):
+        if record["epoch"] == 1:
+            raise RuntimeError("epoch one must remain empty")
+        if record["epoch"] != 2 or record["shard_index"] != 0:
+            continue
+        owner = str(record["worker"])
+        meta = record["transcript_meta"]
+        if owner not in assigned or owner in seen or not meta:
+            raise RuntimeError("unexpected worker or missing transcript binding")
+        if meta["num_leaves"] != record["num_steps"] or record["num_steps"] != 50:
+            raise RuntimeError("unexpected transcript length")
+        if record["num_samples"] != 100:
+            raise RuntimeError("expected 50 batches of two records")
+        seen.add(owner)
+    return seen == assigned

@@ -24,6 +24,13 @@ what current tests establish.
   precise ineligible-epoch error, permissionless recovery and a missing
   transcript on the next epoch. Only the existing development setup uses
   privileged calls. The probes and recovery path use ordinary signers.
+* Do not train a fresh V2 round until the local dataset and the finalized
+  receipt authority agree at the same block. A first-epoch rejection after
+  training leaves the local privacy journal pending with no admitted chain
+  commitment. Check the PRF sample count before the watchdog starts. Do
+  not alter the batch size, truncate counts or discard prepared material
+  in response to this check. For a new development task the strict smoke
+  explicitly selects 50 steps of two records from the 128-record fixture.
 * Reuse the verifier model's device for every replay branch. Keep all
   tolerances, selected steps, domains, and public formats unchanged.
   Rebuild both sides and collect disjoint calibration and validation

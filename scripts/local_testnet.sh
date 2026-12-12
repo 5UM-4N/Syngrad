@@ -355,6 +355,7 @@ seed["modelRuntimeFingerprint"] = list(fingerprint(model))
 spec["genesis"]["runtimeGenesis"]["patch"]["flPow"].update(
     requireTranscript=True, requirePayloadRoot=True, defaultAuditPolicy=seed
 )
+spec["genesis"]["runtimeGenesis"]["patch"]["computeGovernance"]["rewardsHalted"] = True
 path.write_text(json.dumps(spec))
 PY
   fi
