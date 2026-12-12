@@ -65,13 +65,15 @@ docker build -f docker/Dockerfile.compute --build-arg INSTALL_TORCH=1 \
   -t localhost:5001/flchain-compute:torch-cpu .
 ```
 
-Regenerate the CPU lock from its committed input file and PyPI for support packages and the PyTorch CPU wheel page for Torch:
+Use the Python minor version in `docker/.python-version` for dependency updates.
+The input file points both pip-compile and uv at the PyTorch CPU wheels.
+Support packages come from PyPI. Regenerate the lock with the following command.
 
 ```sh
 SSL_CERT_FILE=/etc/ssl/certs/ca-certificates.crt uv pip compile \
-  docker/requirements.compute-cpu.in --python-version 3.11 \
+  docker/requirements.compute-cpu.in --python-version 3.12 \
   --python-platform x86_64-unknown-linux-gnu --generate-hashes \
-  --only-binary :all: --find-links https://download.pytorch.org/whl/cpu/torch/ \
+  --only-binary :all: \
   --output-file docker/requirements.compute-cpu.lock
 ```
 

@@ -1,4 +1,6 @@
 # CPU image dependency set; regenerate the adjacent hash lock with uv pip compile.
+# pip-compile and uv need the CPU wheels in addition to ordinary PyPI packages.
+--find-links https://download.pytorch.org/whl/cpu/torch/
 torch==2.13.0+cpu
 filelock==4.5.1
 setuptools==84.2.1

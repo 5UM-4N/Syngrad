@@ -68,6 +68,18 @@ jobs:
           uv run python -c 'from flchain_fl.proto import chain_pb2_grpc, flchain_pb2_grpc, task_pb2_grpc, worker_pb2_grpc'
           uv run python scripts/phase4_chaos.py
 
+      - name: Resolve Docker dependency inputs with the updater's Python version
+        if: runner.os == 'Linux'
+        working-directory: docker
+        run: |
+          set -euo pipefail
+          python_version="$(cat .python-version)"
+          for profile in compute-cpu general-cpu; do
+            uv tool run --python "$python_version" --from pip-tools==7.6.1 pip-compile \
+              --dry-run --quiet --allow-unsafe --strip-extras \
+              --constraint "requirements.$profile.lock" "requirements.$profile.in"
+          done
+
   # ─── Rust: check, lint, test ─────────────────────────────────────────────────
   rust:
     name: Rust tests
