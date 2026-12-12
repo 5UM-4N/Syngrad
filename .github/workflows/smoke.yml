@@ -1,6 +1,6 @@
 name: Live smoke
 
-# The three-daemon smoke drives a FULL production V2 round on a real local
+# The three-daemon smoke exercises a V2 development round on a real local
 # chain: release node + gRPC aggregator + three distinct worker accounts per
 # shard + leader + verifier + operator, protocol-6 threshold unmasking and
 # completion receipts ON, committee attestation ON (no unattested dev bridge),
@@ -16,7 +16,7 @@ name: Live smoke
 #                    + signed transport and protocol-6 completion receipts
 #   * shard-ranges — two shards / six workers, concurrent per-shard rounds +
 #                    the all-shards epoch barrier (spec 22)
-#   * empty-epoch  — permissionless recovery after a zero-work epoch
+#   * empty-epoch  — strict PoTT rejection, permissionless recovery and recheck
 # plus the in-memory 3-worker e2e suite (fl/tests/test_e2e.py — excluded
 # from the per-push CI pytest, wired here instead).
 #
@@ -144,8 +144,8 @@ jobs:
             shard_ranges: "1"
             num_shards: "2"
             workers: "6"
-          # Dedicated spec-46 recovery acceptance: workers register and the
-          # task is Assigned, but no worker daemon runs, so the first epoch
+          # Strict PoTT recovery: assigned workers precommit data and the
+          # first signed probe must be rejected. The first epoch
           # stays provably empty and the operator crank must fire the
           # permissionless skip. The happy-path variants do not traverse
           # that path (V2 bootstrap admits first-epoch commitments).

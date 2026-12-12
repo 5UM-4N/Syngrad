@@ -383,6 +383,23 @@ def test_a_fabricated_step_is_caught(honest_round, tmp_path, monkeypatch, in_win
 # --- the other checks ----------------------------------------------------
 
 
+@pytest.mark.parametrize("omitted", range(5))
+def test_selective_disclosure_cannot_pass(tmp_path, monkeypatch, omitted):
+    from flchain_fl.transcript_audit import FINDING_MISSING_STEP
+
+    monkeypatch.setattr(__import__(__name__, fromlist=["STEPS"]), "STEPS", 8)
+    fixture = _make_round(tmp_path, pott_version=4, audited_count=5)
+    assert _audit(fixture).steps_reexecuted == 5
+    removed = fixture["reveal"]["steps"].pop(omitted)
+    result = _audit(fixture)
+    assert result.verdict is AuditVerdict.FAIL
+    assert not result.passed and result.score_bps == 0
+    assert any(
+        finding.kind == FINDING_MISSING_STEP and finding.step == removed["index"]
+        for finding in result.findings
+    )
+
+
 def test_a_missing_reveal_is_inconclusive_never_worker_fail_or_pass(honest_round):
     result = _audit(honest_round, reveal=None)
     assert not result.passed and result.score_bps == 0

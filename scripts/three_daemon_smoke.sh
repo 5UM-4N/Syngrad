@@ -33,7 +33,7 @@
 # the EmptyTaskEpochSkipped event and the finalized epoch advance.
 # The ordinary variants use permissive dev genesis (RequireTranscript=false)
 # and may complete epoch 1 normally; they do not prove recovery. This variant
-# tests generic zero-work recovery, not the RequireTranscript admission gate.
+# enables both binding gates and checks the real epoch-one admission error.
 #
 # Every variant requires, per worker, at least one payload-root-bound
 # protocol-6 completion receipt whose sr25519 signature verifies under the
@@ -49,7 +49,7 @@ PID_DIR="$RUN_DIR/pids"
 LOG_DIR="$RUN_DIR/logs"
 DA_DIR="$RUN_DIR/da"
 mkdir -p "$PID_DIR" "$LOG_DIR" "$DA_DIR"
-export PYTHONPATH="$ROOT_DIR/fl${PYTHONPATH:+:$PYTHONPATH}"
+export PYTHONPATH="$ROOT_DIR:$ROOT_DIR/fl${PYTHONPATH:+:$PYTHONPATH}"
 
 WS_URL="${NODE_RPC_WS_URL:-ws://127.0.0.1:9944}"
 AGGREGATOR_URL="${AGGREGATOR_URL:-127.0.0.1:8080}"
@@ -188,7 +188,7 @@ rm -f "$FLCHAIN_UNMASK_RELAY_STATE_FILE" "$FLCHAIN_AGGREGATOR_ROUND_STATE_FILE" 
   "$FLCHAIN_AGGREGATOR_ROUND_STATE_FILE-shm" "$AGGREGATOR_STATE_FILE"
 mkdir -p "$RECEIPT_ROOT" "$RUN_DIR/worker-state" "$PRIVATE_STATE_DIR"
 chmod 700 "$RECEIPT_ROOT" "$RUN_DIR/worker-state" "$PRIVATE_STATE_DIR"
-bash "$ROOT_DIR/scripts/local_testnet.sh" up
+FLCHAIN_STRICT_DEV_GENESIS="$EMPTY_EPOCH" bash "$ROOT_DIR/scripts/local_testnet.sh" up
 
 # 3. Create the V2Sketch task (idempotent: an existing identical task is
 #    validated and accepted by deploy_task's read-back).
@@ -251,6 +251,9 @@ except Exception as exc:
 
 # Register every TaskRegistry worker synchronously before assignment. Starting
 # daemons first used to hide an impossible schedule behind a 10-minute timeout.
+if os.environ["SMOKE_EMPTY_EPOCH"] == "1":
+    from scripts.strict_pott_smoke import fingerprint
+    declared = fingerprint(os.environ["SMOKE_MODEL"])
 for signer in signers:
     worker_chain = SubstrateRPCClient(
         os.environ["CHAIN_RPC_URL"], signer_uri=signer, sudo_uri="//Alice", auto_seal=False
@@ -265,6 +268,8 @@ for signer in signers:
             max_concurrent_shards=1,
         ),
     )
+    if os.environ["SMOKE_EMPTY_EPOCH"] == "1":
+        worker_chain.set_worker_runtime_fingerprints([declared])
     account = Keypair.create_from_uri(signer).ss58_address
     try:
         print(
@@ -370,8 +375,20 @@ if os.environ["SMOKE_EMPTY_EPOCH"] == "1":
         raise SystemExit("empty-epoch setup has malformed block metadata")
     if not (0 <= started <= number < started + grace) or grace < 1:
         raise SystemExit("empty-epoch setup must finish before the grace deadline")
-    if type(transcript) is not bool:
-        raise SystemExit("empty-epoch setup cannot read RequireTranscript")
+    if transcript is not True or query("FlPow", "RequirePayloadRoot") is not True:
+        raise SystemExit("missing strict dev genesis gates")
+    if query("FlPow", "DefaultAuditPolicy") is None:
+        raise SystemExit("missing dev audit policy")
+    from scripts.strict_pott_smoke import check_admission
+    from flchain_fl.pott import dataset_root
+
+    # Exercise normal signed calls on an assigned worker. A dataset
+    # precommit made now must never make the current epoch auditable.
+    worker = SubstrateRPCClient(os.environ["CHAIN_RPC_URL"], signer_uri=signers[0],
+                                sudo_uri=None, auto_seal=False)
+    root = dataset_root(list(range(50)), salt=os.urandom(32))
+    worker.commit_task_dataset(task_id, root, 50)
+    check_admission(initial_task, 1, worker.account_id)
     if query("FlPow", "VerifiedCommitments", [task_id]) != []:
         raise SystemExit("empty-epoch setup already has verified work")
     if query("TaskRegistry", "TaskCompletionRequests", [task_id]) is not None:
@@ -379,7 +396,8 @@ if os.environ["SMOKE_EMPTY_EPOCH"] == "1":
     if query("Aggregation", "CanonicalCheckpoint", [task_id, 0]) is not None:
         raise SystemExit("empty-epoch setup already has a checkpoint")
     baseline = dict(task_id=task_id, epoch=1, block_hash=head, block_number=number,
-                    started_at=started, grace_blocks=grace, require_transcript=transcript)
+                    started_at=started, grace_blocks=grace, require_transcript=transcript,
+                    worker=worker.account_id, dataset_root=list(root))
     with open(os.environ["SMOKE_EVIDENCE_FILE"], "w", encoding="utf-8") as output:
         json.dump(baseline, output, sort_keys=True)
     print({"empty_epoch_baseline": baseline}, flush=True)
@@ -537,6 +555,20 @@ while time.monotonic() < deadline:
                 raise SystemExit("empty-epoch initial grace window changed")
             empty_state(before_hash)
             empty_state(block_hash)
+            for snapshot in (before_hash, block_hash):
+                entry = query_at(snapshot, "TaskRegistry", "WorkerDatasetCommitments",
+                                 [task_id, baseline["worker"]])
+                if not entry or entry["effective_from_epoch"] != 2 or entry["n_records"] != 50:
+                    raise SystemExit("dataset did not become eligible in epoch two")
+                from flchain_fl.chain_client import _hash32_bytes
+                if list(_hash32_bytes(entry["data_root"])) != baseline["dataset_root"]:
+                    raise SystemExit("dataset changed during recovery")
+                for gate in ("RequireTranscript", "RequirePayloadRoot"):
+                    if query_at(snapshot, "FlPow", gate) is not True:
+                        raise SystemExit(f"{gate} disabled during recovery")
+            from scripts.strict_pott_smoke import check_admission
+            check_admission(after, 2, baseline["worker"])
+            empty_state(chain._get_finalized_head_hash())
             print(json.dumps(dict(smoke="PASS", variant="empty-epoch", task_id=task_id,
                                   skipped_epoch=1, epoch=2, skip_block=next_block,
                                   skip_block_hash=block_hash, finalized_head=head,

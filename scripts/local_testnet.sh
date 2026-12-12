@@ -330,6 +330,34 @@ start_node() {
   fi
 
   prepare_node_binary
+  local chain_spec=dev
+  if [[ "${FLCHAIN_STRICT_DEV_GENESIS:-0}" == 1 ]]; then
+    # Only harden a freshly generated development spec. Never accept an
+    # operator chain path or modify a production spec for this fixture.
+    chain_spec="$RUN_DIR/strict-dev.json"
+    "$FLCHAIN_NODE_BIN" build-spec --chain dev --disable-default-bootnode > "$chain_spec"
+    PYTHONPATH="$ROOT_DIR/scripts:$ROOT_DIR/fl" "$PYTHON_BIN" - "$chain_spec" "$ROOT_DIR/chain/specs/production-genesis-patch.json" <<'PY'
+import json
+import os
+import sys
+from pathlib import Path
+
+from strict_pott_smoke import fingerprint
+
+path = Path(sys.argv[1])
+spec = json.loads(path.read_text())
+if spec["chainType"] != "Development":
+    raise SystemExit("strict smoke requires development genesis")
+seed = json.loads(Path(sys.argv[2]).read_text())["flPow"]["defaultAuditPolicy"]
+model = os.environ.get("WORKER_MODEL", "demo-v2")
+# Keep the visibly uncalibrated seed manifest hash. No payout test uses this policy.
+seed["modelRuntimeFingerprint"] = list(fingerprint(model))
+spec["genesis"]["runtimeGenesis"]["patch"]["flPow"].update(
+    requireTranscript=True, requirePayloadRoot=True, defaultAuditPolicy=seed
+)
+path.write_text(json.dumps(spec))
+PY
+  fi
   local rpc_methods="Safe"
   if [[ "${FLCHAIN_LOCAL_UNSAFE_RPC:-0}" == "1" ]]; then
     rpc_methods="Unsafe"
@@ -338,7 +366,7 @@ start_node() {
   (
     cd "$ROOT_DIR"
     nohup "$FLCHAIN_NODE_BIN" \
-      --chain dev \
+      --chain "$chain_spec" \
       --tmp \
       --alice \
       --unsafe-force-node-key-generation \

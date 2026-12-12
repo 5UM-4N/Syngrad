@@ -1253,6 +1253,9 @@ def extract_domain_separators() -> list[str]:
             ROOT / "chain",
             ROOT / "privacy",
             ROOT / "fl" / "flchain_fl",
+            # Source archives also ship the tracked test vectors and their
+            # historical domain literals. Keep the Git and archive inventories equal.
+            ROOT / "fl" / "tests",
             ROOT / "scripts",
             ROOT / "simulation",
         )

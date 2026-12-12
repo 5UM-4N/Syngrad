@@ -1,8 +1,8 @@
 /-!
-# Runtime constants (FLChain spec 52 / FL protocol 13)
+# Runtime constants (FLChain spec 54 / FL protocol 13)
 
 Transcribed from `chain/runtime/src/lib.rs` and `chain/pallets/rewards/src/slashing.rs`
-at commit `22d75cffca3e59922edfa3c8cf82b55a0dc6c469`. Read-only for slice files.
+at runtime revision `b4a5dee`. Checked by `fl/tests/test_spec54_math.py`.
 All money amounts are natural numbers (the runtime uses `u128` balances);
 all rates are basis points out of `bpsDenom = 10_000`.
 -/

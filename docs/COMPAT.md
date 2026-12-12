@@ -1,5 +1,16 @@
 # FLChain Interface & Compatibility Inventory
 
+## Spec 54 replay and declaration revalidation
+
+[ADR 0089](adr/0089-spec54-revalidation.md) retains runtime 54, FL protocol
+13, all existing SCALE bytes, storage, domains and replay tolerances.
+The Python RPC client now supplies the one-field metadata wrapper for the
+worker and verifier fingerprint vectors. The CUDA routing probe now
+places decoded inputs on the model device. Both source files contribute
+to the runtime fingerprint. Rebuild matching workers and verifiers and
+repeat calibration and validation before assigning a new policy. Do not
+reuse old profile attestations. No chain migration or reset is needed.
+
 ## Dependency security update
 
 Runtime 54 and FL protocol 13 keep their existing wire encodings and storage.
