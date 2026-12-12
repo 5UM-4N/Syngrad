@@ -66,15 +66,12 @@ docker build -f docker/Dockerfile.compute --build-arg INSTALL_TORCH=1 \
 ```
 
 Use the Python minor version in `docker/.python-version` for dependency updates.
-The input file points both pip-compile and uv at the PyTorch CPU wheels.
-Support packages come from PyPI. Regenerate the lock with the following command.
+Dependabot uses the pip wheel links. For uv, the regeneration helper uses
+the CPU simple index so the lock retains torch wheel hashes. Run on Linux
+amd64 with uv 0.13.14 and check the diff before building.
 
 ```sh
-SSL_CERT_FILE=/etc/ssl/certs/ca-certificates.crt uv pip compile \
-  docker/requirements.compute-cpu.in --python-version 3.12 \
-  --python-platform x86_64-unknown-linux-gnu --generate-hashes \
-  --only-binary :all: \
-  --output-file docker/requirements.compute-cpu.lock
+bash scripts/lock_compute_cpu.sh
 ```
 
 The pinned base image, locked wheels and source fingerprint make dependency and
