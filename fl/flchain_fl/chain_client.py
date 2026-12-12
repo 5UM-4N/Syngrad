@@ -2341,10 +2341,10 @@ class SubstrateRPCClient:
             call_module="TaskRegistry",
             call_function="set_worker_runtime_fingerprints",
             call_params={
-                "fingerprints": [
-                    "0x" + raw.hex()
-                    for raw in normalize_runtime_fingerprints(fingerprints)
-                ],
+                # Metadata exposes BoundedVec as a one-field composite.
+                "fingerprints": _bounded_vec(
+                    [list(raw) for raw in normalize_runtime_fingerprints(fingerprints)]
+                ),
             },
         )
         return self._submit_call(call, keypair=self._signer)
@@ -2360,10 +2360,10 @@ class SubstrateRPCClient:
             call_module="TaskRegistry",
             call_function="set_verifier_runtime_fingerprints",
             call_params={
-                "fingerprints": [
-                    "0x" + raw.hex()
-                    for raw in normalize_runtime_fingerprints(fingerprints)
-                ],
+                # Metadata exposes BoundedVec as a one-field composite.
+                "fingerprints": _bounded_vec(
+                    [list(raw) for raw in normalize_runtime_fingerprints(fingerprints)]
+                ),
             },
         )
         return self._submit_call(call, keypair=self._signer)
