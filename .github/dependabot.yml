@@ -20,6 +20,18 @@ updates:
         update-types: ["version-update:semver-major", "version-update:semver-minor", "version-update:semver-patch"]
       - dependency-name: "numpy"
         update-types: ["version-update:semver-major", "version-update:semver-minor", "version-update:semver-patch"]
+      # Flower 1.46 requires protobuf <7, cryptography <51 and pycryptodome <4.
+      # Coordinate incompatible routine updates with the Flower contract.
+      # update-types leaves security updates eligible.
+      - dependency-name: "protobuf"
+        update-types: ["version-update:semver-major"]
+      - dependency-name: "cryptography"
+        update-types: ["version-update:semver-major"]
+      - dependency-name: "pycryptodome"
+        update-types: ["version-update:semver-major"]
+      # grpcio-tools 1.83+ requires protobuf 7. Review minor bumps with the stubs.
+      - dependency-name: "grpcio-tools"
+        update-types: ["version-update:semver-major", "version-update:semver-minor"]
       # Review major Transformers changes separately for the offline model runner.
       - dependency-name: "transformers"
         update-types: ["version-update:semver-major"]

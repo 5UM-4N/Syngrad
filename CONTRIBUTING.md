@@ -112,6 +112,17 @@ ecosystem. Check the lock diff, release checks and compatibility notes before
 merging. Keep calibration-sensitive upgrades separate from routine updates.
 Follow the [release checklist](docs/RELEASE.md) for evidence and publication.
 
+For Docker dependency updates, use the Python minor in `docker/.python-version`
+and regenerate the matching hashed lock after changing a `.in` file.
+See [CPU image dependencies](docs/COMPUTE_REMOTE.md). CI checks both input
+files against their locks with pip-compile on Linux.
+
+When upgrading Flower, revisit the routine update limits for protobuf,
+cryptography, pycryptodome and grpcio-tools together. Flower 1.46 requires
+protobuf 6 or earlier, while grpcio-tools 1.83 requires protobuf 7. Test the
+generated stubs and the Flower contract before changing these lines. The
+version-update limits leave security updates enabled.
+
 ## Licensing
 
 This repository is dual-licensed by component (see [`README.md`](README.md)):
