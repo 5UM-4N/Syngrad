@@ -518,3 +518,31 @@ def test_past_the_cap_standalone_gates_route_into_the_layer_below():
 def _seeded(build):
     torch.manual_seed(0)
     return build()
+
+
+@pytest.mark.parametrize("device", ["cpu", "cuda"])
+def test_routed_mask_places_reveals_on_verifier_device(monkeypatch, device):
+    from flchain_fl import step_reexec
+
+    if device == "cuda" and not torch.cuda.is_available():
+        pytest.skip("CUDA unavailable")
+
+    def build():
+        model, optimizer, loss = _factory()()
+        return model.to(device), optimizer, loss
+
+    seen = []
+    move = step_reexec._move_to_device
+
+    def track(value, target):
+        if isinstance(value, dict):
+            seen.append(target.type)
+        return move(value, target)
+
+    monkeypatch.setattr(step_reexec, "_move_to_device", track)
+    batch = [{"input": _tied_image(), "target": torch.tensor(0.0)}]
+    state = [v for p in _PoolNet().parameters() for v in p.detach().flatten().tolist()]
+    mask = TorchStepReexecutor(build)._routed_mask(state, batch, [0])
+    assert mask == [True] * 4 + [False] * 2
+    assert seen == [device]
+    assert batch[0]["input"].device.type == "cpu"
