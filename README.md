@@ -1,9 +1,16 @@
 # Syngrad
 
-Syngrad is a research testnet for federated learning. Workers train locally,
-commit to their updates and send masked contributions to an aggregator.
-Verifiers replay sampled training steps. Validators produce and finalize
-blocks independently of the training workload.
+**Syngrad** is a verifiable, blockchain-incentivized distributed compute network
+— working toward a **decentralized Modal**-style compute platform with on-chain
+settlement, cryptographically auditable execution, and native support for
+large-scale collaborative and federated AI training.
+
+Today's `v0.5.0` release candidate implements the hardest foundational layer
+first: an independent Substrate chain (DPoS + Aura + GRANDPA) paired with
+**Proof-of-Training-Transcript (PoTT)** deterministic step re-execution,
+**Bonawitz secure aggregation**, and on-chain escrow/slashing — alongside early
+general-compute pallets (`ComputeSettlement`, `ComputeEconomics`,
+`ComputeGovernance`) and an OCI-isolated worker service.
 
 **Experimental, with rewards halted in the public-testnet candidate.**
 The seed audit policy cannot form an audit committee. Syngrad has not had
@@ -11,22 +18,91 @@ an independent security audit. Use synthetic data and keep real funds off
 the network. See [security boundaries](docs/THREAT_MODEL.md) and
 [private reporting](SECURITY.md).
 
-[Quick start](#quick-start) · [Build a node](#developer-source-build-explicit-opt-in) ·
-[Architecture](docs/ARCHITECTURE.md) · [Contribute](CONTRIBUTING.md) ·
-[Release checklist](docs/RELEASE.md)
+[Quick start](#quick-start) · [Vision & roadmap](#vision--roadmap) ·
+[Build a node](#developer-source-build-explicit-opt-in) ·
+[Architecture](docs/ARCHITECTURE.md) ·
+[General compute](docs/GENERAL_COMPUTE.md) ·
+[Contribute](CONTRIBUTING.md) · [Release checklist](docs/RELEASE.md)
 
 ## Quick Start
 
-Try a dropout recovery round on one computer with Git and Python 3.11–3.13.
-The example uses a temporary loopback gRPC server. It needs no GPU, Rust,
-Docker, blockchain node or release download.
+### 1. Verifiable Training Demo (5-Minute Quickstart): All 5 Core Guarantees
+
+![Syngrad core mechanism and five-outcome audit flow](docs/assets/core-mechanism.svg)
+
+Watch 3 honest workers and 1 cheating worker train a real PyTorch model on CPU
+(no GPU, Rust, Docker, or blockchain node required — runs in ~4 seconds). In one
+command, `scripts/demo_verifiable_training.py` exercises all five protocol
+guarantees using the real `TranscriptAuditor` + `TorchStepReexecutor`:
+
+- **Honest training → `PASS`**: sampled steps (including Protocol 13's 3-step
+  continuous rollout window) re-execute within tolerance `ε` and aggregate into
+  the global model.
+- **Fabricated training → `FAIL`**: a worker that skips real forward/backward
+  steps with a structurally valid Merkle transcript is caught by deterministic
+  replay (`reexecution_mismatch`), excluded, slashed, and evicted once its bond
+  is depleted.
+- **Tampered training transcript → `FAIL`**: mutating a committed reveal state
+  fails cryptographic Merkle verification (`transcript_path_invalid`) before
+  replay.
+- **Verifier infrastructure fault → `INCONCLUSIVE`**: a simulated verifier
+  runtime failure returns `not_reexecutable` and abstains with **zero slash**
+  (infrastructure failure is never scored as worker `FAIL`).
+- **Real on-chain rewards → `DISABLED`**: checked live against
+  `chain/specs/production-genesis-patch.json` (`computeGovernance.rewardsHalted`,
+  [ADR 0088](docs/adr/0088-onchain-reward-kill-switch.md)).
+
+On **Linux, macOS or WSL2**, run from the repository root:
 
 ```sh
 git clone https://github.com/PatrickEleeve/Syngrad.git
 cd Syngrad
+python3 -m venv .run/demo
+.run/demo/bin/python -m pip install ./fl numpy==2.3.5
+# CPU-only PyTorch (skip if torch is already installed)
+.run/demo/bin/python -m pip install torch==2.10.0 --index-url https://download.pytorch.org/whl/cpu
+.run/demo/bin/python scripts/demo_verifiable_training.py
 ```
 
-On **Linux, macOS or WSL2**, run from the repository root.
+On **Windows PowerShell**, use the Python launcher:
+
+```powershell
+py -3.12 -m venv .run/demo
+.\.run\demo\Scripts\python.exe -m pip install ./fl numpy==2.3.5
+# CPU-only PyTorch (skip if torch is already installed)
+.\.run\demo\Scripts\python.exe -m pip install torch==2.10.0 --index-url https://download.pytorch.org/whl/cpu
+.\.run\demo\Scripts\python.exe scripts/demo_verifiable_training.py
+```
+
+Expected headline output:
+
+```text
+============================================================================
+ Core Protocol Guarantees (5-Outcome Verification)
+============================================================================
+  Honest training       : PASS           (all honest rounds re-executed within ε)
+  Fabricated training   : FAIL           (reexecution_mismatch → excluded & slashed)
+  Tampered transcript   : FAIL           (transcript_path_invalid → caught pre-replay)
+  Verifier infra fault  : INCONCLUSIVE   (not_reexecutable → abstain, zero slash)
+  Real on-chain rewards : DISABLED       (ADR 0088 kill-switch in chain/specs/production-genesis-patch.json)
+============================================================================
+  Global MSE loss: 8.8846 → 0.0110 (99.88% reduction)
+  Result: DEMO PASSED — 5/5 guarantees verified, honest model converged
+```
+
+Pass `--json` for machine-readable output. This is a single-machine local
+simulation using `InMemoryChainClient` and a local bond/reward ledger (auditing
+100% of active workers per round rather than the 25% VRF committee sampling
+used on chain); on-chain reward payouts remain halted in the public-testnet
+candidate.
+
+### 2. Zero-Torch Dropout Recovery Demo (gRPC Secure Aggregation)
+
+Try a Bonawitz dropout recovery round on one computer with only Git and Python
+3.11–3.13 (no PyTorch required). The example uses a temporary loopback gRPC
+server.
+
+On **Linux, macOS or WSL2**, run from the repository root:
 
 ```sh
 python3 -m venv .run/demo
@@ -34,7 +110,7 @@ python3 -m venv .run/demo
 .run/demo/bin/python scripts/phase4_chaos.py
 ```
 
-On **Windows PowerShell**, use the Python launcher.
+On **Windows PowerShell**, use the Python launcher:
 
 ```powershell
 py -3.12 -m venv .run/demo
@@ -51,14 +127,24 @@ from the three remaining workers. Look for these fields in `summary`.
 ```
 
 This exercises scalar masking on synthetic inputs. Vector training, threshold
-recovery, on-chain audits and settlement require the full stack. For a second
-experiment, run `scripts/long_run_convergence.py --rounds 1000` with the same
-interpreter to see loss and filtered updates in a separate simulation.
+recovery, on-chain audits and settlement require the full stack. For a long-run
+Byzantine filtering simulation, run `scripts/long_run_convergence.py --rounds 1000`
+with the same interpreter.
 
 **Running the full stack.** Use the [source build](#developer-source-build-explicit-opt-in)
 until the [v0.5.0 release](https://github.com/PatrickEleeve/Syngrad/releases)
 and public images are available. The [prebuilt installers](#prebuilt-installation)
 pin that version. Older releases are incompatible with the current client.
+
+## Vision & Roadmap
+
+Syngrad is built in two stages so that trust, verification, and economic
+settlement are proven before opening arbitrary remote compute:
+
+| Stage | Focus | Status |
+|---|---|---|
+| **Stage 1 (`v0.5`, current)** | **Verifiable collaborative & federated AI training** — independent Substrate chain (`Dpos`, `TaskRegistry`, `FlPow`, `Aggregation`, `Rewards`), PoTT deterministic replay, Bonawitz SecAgg, S3/GCS audit reveals, and on-chain governance reward kill-switch ([ADR 0088](docs/adr/0088-onchain-reward-kill-switch.md)). | Testnet candidate implemented; multi-host soak & B4 GPU fleet calibration pending |
+| **Stage 2 (`v0.6+`, in progress)** | **General verifiable compute platform ("decentralized Modal")** — target architecture for containerized GPU/CPU jobs scheduled across independent hosts with verified workload receipts and on-chain settlement via `ComputeSettlement`, `ComputeEconomics`, and `ComputeGovernance`. Current compute adapters execute **pinned, operator-registered workloads** only (no arbitrary untrusted container/code execution yet). | Foundation pallets, PostgreSQL scheduler, OCI executor, and HTTPS worker/artifact transport in development; **production compute admission & incentives remain disabled by default** ([general compute docs](docs/GENERAL_COMPUTE.md), [API](docs/COMPUTE_API.md), [service](docs/COMPUTE_SERVICE.md), [coverage](docs/COMPUTE_DESIGN_COVERAGE.md)) |
 
 ## How a round works
 
