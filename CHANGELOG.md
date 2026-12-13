@@ -6,6 +6,14 @@ Version tags use the `vX.Y.Z` format.
 
 ## [Unreleased]
 
+### Formal models
+
+- Add `formal/lean/FlchainFormal/MoE.lean`: machine-checked properties and
+  counterexamples for the proposed distributed path-MoE design (expert-group
+  non-interference, per-group collateral, routing-check margin rule, reward
+  split dust, epoch-barrier liveness, audit traffic and trillion-scale
+  arithmetic). Proof-only; no runtime, protocol or client change.
+
 ## [v0.5.0] - 2026-12-12
 
 ### Testnet candidate scope
