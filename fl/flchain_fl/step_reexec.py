@@ -187,10 +187,7 @@ class TorchStepReexecutor:
         _load_flat(model, state_before, trainable_only=v4)
         _prime_optimizer_state(model, optimizer, optimizer_before, typed=v4)
 
-        collated = _collate(batch)
-        parameter = next(model.parameters(), None)
-        if parameter is not None:
-            collated = _move_to_device(collated, parameter.device)
+        collated = _collate_for_model(model, batch)
         optimizer.zero_grad()
         output = model(**collated) if isinstance(collated, dict) else model(collated)
         loss = loss_fn(output, collated)
@@ -522,7 +519,7 @@ class TorchStepReexecutor:
             for layer in layers
         ]
         try:
-            collated = _collate(batch)
+            collated = _collate_for_model(model, batch)
             model(**collated) if isinstance(collated, dict) else model(collated)
         finally:
             for handle in handles:
@@ -795,6 +792,13 @@ def _gate_toggler(elements: Sequence[int]) -> Any:
         return output * (1.0 - close) + open_ * (x - x.detach())
 
     return hook
+
+
+def _collate_for_model(model: Any, batch: Sequence[Any]) -> Any:
+    """Use the verifier's device for both replay and gradient routing probes."""
+    collated = _collate(batch)
+    parameter = next(model.parameters(), None)
+    return collated if parameter is None else _move_to_device(collated, parameter.device)
 
 
 def _move_to_device(value: Any, device: Any) -> Any:

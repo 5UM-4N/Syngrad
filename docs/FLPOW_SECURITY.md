@@ -1,6 +1,22 @@
 # FL-PoW Security Analysis and Remediation Design
 
-Runtime 53 enforces candidate no-reward mode through governance-owned
+[Spec 54 revalidation](adr/0089-spec54-revalidation.md) covers the current
+[Lean entry points](../formal/lean/README.md), [bounded lifecycle](../formal/tla/Spec54.tla)
+and [sampling regression tests](../fl/tests/test_spec54_math.py). Under ideal
+distinct draws, for a fixed step covered by the three-step window with
+probability `w`, its opening probability conditional on an effective audit
+is `w + (1 - w) * 2 / (k - 3)`. Averaging over positions gives `5/k`.
+At the first position, `w = 1/k`. At `k = 500` and a 25% selection rate
+this yields about 0.1504% per submission. This is exposure, not a guarantee
+of detection or economic loss. A discrepancy inside tolerance, a missing
+honest quorum or a biased beacon changes what can be concluded. For seven
+members, three abstentions can block quorum and five matching votes can
+decide it. A fourteen-member challenge requires ten matching votes.
+The collateral inequality for full fabrication assumes an effective
+audit and a credible cost bound. Partial work and correlated committees
+require separate analysis.
+
+Since runtime 53, candidate no-reward mode is enforced through governance-owned
 `RewardsHalted`, not the seed audit policy or operator configuration: verified
 commitments while halted create no reward contribution or escrow draw (see
 [ADR 0088](adr/0088-onchain-reward-kill-switch.md)).

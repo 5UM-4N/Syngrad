@@ -192,6 +192,30 @@ class PottSession:
         self._n_records = len(self._records)
         return self._data_root, self._n_records
 
+    def dataset_wait_reason(self, entry: Any, epoch: int, steps: int, loader: Any) -> str | None:
+        """Check the immutable dataset and PRF sample count before spending DP budget."""
+        if not isinstance(entry, dict):
+            return "dataset commitment absent at finalized head"
+        effective = entry.get("effective_from_epoch")
+        if type(effective) is not int or effective <= 0:
+            return "invalid finalized dataset activation epoch"
+        if self._data_root is None or entry.get("data_root") != self._data_root:
+            return "finalized dataset root differs from local records or salt"
+        count = entry.get("n_records")
+        if type(count) is not int or count <= 0 or count != self._n_records:
+            return "finalized dataset size differs from local records"
+        if epoch < effective:
+            return f"dataset becomes eligible in epoch {effective}"
+        # Every PRF batch draws min(batch_size, count) distinct records.
+        # The chain also caps total reported samples across all steps.
+        samples = steps * min(_infer_batch_size(loader), count)
+        if samples > count:
+            return (
+                f"PoTT round needs {samples} samples but committed dataset has {count}; "
+                "use a compatible batch size and policy or assign a larger dataset on a new task"
+            )
+        return None
+
     def ensure_dataset_committed(self, chain_client: Any, loader: Any) -> dict[str, Any]:
         """Publish `data_root` on-chain unless it is already the live value.
 

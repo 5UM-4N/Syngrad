@@ -60,6 +60,7 @@ jobs:
           set -euo pipefail
           uv venv --python 3.12
           uv lock --project fl --check --python 3.12
+          echo "7629e8146dde773a12c2a5d0d59dcecaf594bbee8da2ed1ae74a998e29758b70  fl/examples/compute-workloads/train.txt" | sha256sum -c -
           uv run python scripts/check_protocol_manifest.py --check
           uv run python scripts/check_distribution.py self-test
           # Install the lowest compatible direct wheels independently of uv.lock.
@@ -79,6 +80,33 @@ jobs:
               --dry-run --quiet --allow-unsafe --strip-extras \
               --constraint "requirements.$profile.lock" "requirements.$profile.in"
           done
+
+  cpu-images:
+    name: CPU compute and offline general model (Linux amd64)
+    runs-on: ubuntu-24.04
+    permissions:
+      contents: read
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+        with:
+          python-version-file: docker/.python-version
+      - name: Build locked CPU image and stage matching wheels
+        run: |
+          docker build --build-arg INSTALL_TORCH=1 -f docker/Dockerfile.compute -t syngrad-cpu:ci .
+          python -m pip download --only-binary=:all: --require-hashes \
+            -r docker/requirements.general-cpu.lock --dest wheels
+          docker build --network none --build-arg BASE_IMAGE=syngrad-cpu:ci \
+            -f docker/Dockerfile.general-compute -t syngrad-general:ci .
+      - name: Test installed CPU dependencies offline
+        run: |
+          for image in syngrad-cpu:ci syngrad-general:ci; do
+            docker run --rm --network none "$image" python -c \
+              'import os, sys, torch, numpy; assert os.getuid() != 0 and sys.version_info[:2] == (3,12) and torch.__version__ == "2.13.0+cpu" and torch.version.cuda is None'
+          done
+          docker run --rm --network none syngrad-general:ci python -c \
+            'from transformers import GPT2LMHeadModel, LlamaForCausalLM; import flchain_fl.general_lm'
 
   # ─── Rust: check, lint, test ─────────────────────────────────────────────────
   rust:

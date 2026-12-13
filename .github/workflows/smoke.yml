@@ -1,6 +1,6 @@
 name: Live smoke
 
-# The three-daemon smoke drives a FULL production V2 round on a real local
+# The three-daemon smoke exercises a V2 development round on a real local
 # chain: release node + gRPC aggregator + three distinct worker accounts per
 # shard + leader + verifier + operator, protocol-6 threshold unmasking and
 # completion receipts ON, committee attestation ON (no unattested dev bridge),
@@ -16,7 +16,8 @@ name: Live smoke
 #                    + signed transport and protocol-6 completion receipts
 #   * shard-ranges — two shards / six workers, concurrent per-shard rounds +
 #                    the all-shards epoch barrier (spec 22)
-#   * empty-epoch  — permissionless recovery after a zero-work epoch
+#   * strict-pott  — three transcript-bound submissions after epoch recovery
+#   * empty-epoch  — strict PoTT rejection, permissionless recovery and recheck
 # plus the in-memory 3-worker e2e suite (fl/tests/test_e2e.py — excluded
 # from the per-push CI pytest, wired here instead).
 #
@@ -144,8 +145,14 @@ jobs:
             shard_ranges: "1"
             num_shards: "2"
             workers: "6"
-          # Dedicated spec-46 recovery acceptance: workers register and the
-          # task is Assigned, but no worker daemon runs, so the first epoch
+          - variant: strict-pott
+            streaming: "0"
+            shard_ranges: "0"
+            num_shards: "1"
+            workers: "3"
+            strict_pott: "1"
+          # Strict PoTT recovery: assigned workers precommit data and the
+          # first signed probe must be rejected. The first epoch
           # stays provably empty and the operator crank must fire the
           # permissionless skip. The happy-path variants do not traverse
           # that path (V2 bootstrap admits first-epoch commitments).
@@ -189,6 +196,7 @@ jobs:
           SMOKE_NUM_SHARDS: ${{ matrix.num_shards }}
           SMOKE_WORKERS: ${{ matrix.workers }}
           SMOKE_EMPTY_EPOCH: ${{ matrix.empty_epoch }}
+          SMOKE_STRICT_POTT: ${{ matrix.strict_pott }}
         run: |
           # CI deliberately exercises the checked-out Python sources while
           # reusing the release node built above. Production/runtime helpers
@@ -196,7 +204,7 @@ jobs:
           # Leave FLCHAIN_PYTHON unset to exercise project virtualenv selection.
           FLCHAIN_BUILD_FROM_SOURCE=1 \
           FLCHAIN_NODE_BIN="$GITHUB_WORKSPACE/smoke-build/flchain-node" \
-          SMOKE_TIMEOUT_SECONDS=600 \
+          SMOKE_TIMEOUT_SECONDS=750 \
           bash scripts/three_daemon_smoke.sh
 
       - name: Tear down

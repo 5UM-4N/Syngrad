@@ -522,3 +522,14 @@ def test_compute_domain_scanner_excludes_environment_variable_names():
         b"FLCHAIN_COMPUTE_RECEIPT_V1 FLCHAIN_COMPUTE_QUOTE_V1 FLCHAIN_EXECUTION_DEVICE"
     )
     assert tokens == [b"FLCHAIN_COMPUTE_RECEIPT_V1", b"FLCHAIN_COMPUTE_QUOTE_V1"]
+
+
+def test_archive_preserves_checked_in_domain_inventory(monkeypatch):
+    from scripts import check_protocol_manifest as manifest
+
+    def unavailable(*args, **kwargs):
+        raise FileNotFoundError("git unavailable in source archive")
+
+    monkeypatch.setattr(manifest.subprocess, "check_output", unavailable)
+    expected = json.loads((ROOT / "protocol/current-capabilities.json").read_text())
+    assert manifest.extract_domain_separators() == expected["receipt_domain_separators"]

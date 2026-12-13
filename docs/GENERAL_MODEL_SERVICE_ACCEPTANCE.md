@@ -7,9 +7,12 @@ Do not admit arbitrary models or generic GPU/FSDP profiles from this result.
 ## Image
 
 Build a digest-pinned torch 2.13.0 CPU base using `docker/Dockerfile.compute` and
-its existing CPU dependency lock. On Linux amd64 Python 3.12, stage binary wheels:
+its CPU dependency lock. Use Linux amd64 and the Python minor from
+`docker/.python-version` (3.12) for both images and the wheel download.
+Start with an empty wheels directory. Use the same base digest throughout.
 
 ```sh
+python -c 'import sys; assert sys.version_info[:2] == (3, 12)'
 python -m pip download --only-binary=:all: --require-hashes \
   -r docker/requirements.general-cpu.lock --dest wheels
 docker build --network none -f docker/Dockerfile.general-compute \

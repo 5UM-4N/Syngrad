@@ -25,6 +25,8 @@
 #   3. multi-shard only: task.epoch advanced past 1 — the all-shards epoch
 #      barrier (spec 21/22) actually fired.
 #
+# SMOKE_STRICT_POTT=1 requires the empty epoch to recover and then completes
+# a real, transcript-bound three-worker round with rewards halted.
 # SMOKE_EMPTY_EPOCH=1 replaces the round pipeline with the dedicated
 # spec-46 recovery acceptance: workers are registered and the task is
 # Assigned, but no worker daemon ever runs, so epoch 1 produces zero
@@ -33,7 +35,7 @@
 # the EmptyTaskEpochSkipped event and the finalized epoch advance.
 # The ordinary variants use permissive dev genesis (RequireTranscript=false)
 # and may complete epoch 1 normally; they do not prove recovery. This variant
-# tests generic zero-work recovery, not the RequireTranscript admission gate.
+# enables both binding gates and checks the real epoch-one admission error.
 #
 # Every variant requires, per worker, at least one payload-root-bound
 # protocol-6 completion receipt whose sr25519 signature verifies under the
@@ -49,7 +51,7 @@ PID_DIR="$RUN_DIR/pids"
 LOG_DIR="$RUN_DIR/logs"
 DA_DIR="$RUN_DIR/da"
 mkdir -p "$PID_DIR" "$LOG_DIR" "$DA_DIR"
-export PYTHONPATH="$ROOT_DIR/fl${PYTHONPATH:+:$PYTHONPATH}"
+export PYTHONPATH="$ROOT_DIR:$ROOT_DIR/fl${PYTHONPATH:+:$PYTHONPATH}"
 
 WS_URL="${NODE_RPC_WS_URL:-ws://127.0.0.1:9944}"
 AGGREGATOR_URL="${AGGREGATOR_URL:-127.0.0.1:8080}"
@@ -58,6 +60,22 @@ TIMEOUT_SECONDS="${SMOKE_TIMEOUT_SECONDS:-420}"
 STREAMING="${SMOKE_STREAMING:-0}"
 EMPTY_EPOCH="${SMOKE_EMPTY_EPOCH:-0}"
 SMOKE_MODEL="${SMOKE_MODEL:-demo-v2}"
+export SMOKE_STRICT_POTT="${SMOKE_STRICT_POTT:-0}"
+export FLCHAIN_STRICT_DEV_GENESIS=0
+TASK_OPTIONS=(--min-steps 8)
+if [[ "$EMPTY_EPOCH" == 1 || "$SMOKE_STRICT_POTT" == 1 ]]; then
+  export FLCHAIN_STRICT_DEV_GENESIS=1
+  TASK_OPTIONS=(--min-steps 50 --reward-budget 0)
+  # demo-v2 has 128 records. The chain caps total samples by the dataset.
+  export BATCH_SIZE=2
+fi
+if [[ "$SMOKE_STRICT_POTT" == 1 ]]; then
+  if [[ "$EMPTY_EPOCH" == 1 || "$SMOKE_MODEL" != demo-v2 || "${SMOKE_NUM_SHARDS:-1}" != 1 ]]; then
+    echo "strict PoTT smoke requires one demo-v2 shard and active workers" >&2
+    exit 1
+  fi
+  export FLCHAIN_POTT=1
+fi
 export WORKER_MODEL="$SMOKE_MODEL"
 export MODEL_HASH="$SMOKE_MODEL"
 RECEIPT_ROOT="$RUN_DIR/receipts"
@@ -192,7 +210,7 @@ bash "$ROOT_DIR/scripts/local_testnet.sh" up
 
 # 3. Create the V2Sketch task (idempotent: an existing identical task is
 #    validated and accepted by deploy_task's read-back).
-# --min-steps 8: the on-chain minimum overrides the worker's LOCAL_STEPS,
+# The on-chain minimum overrides the worker's LOCAL_STEPS,
 # and the default 50 steps at the default DP_SIGMA=0.8 projects a
 # per-round epsilon (~167) beyond DP_TARGET_EPSILON=100 — the worker's DP
 # policy then (correctly) refuses to train at all.
@@ -200,7 +218,7 @@ env CHAIN_ALLOW_DEV_KEYS=1 CHAIN_SIGNER_URI=//Alice CHAIN_SUDO_URI=//Alice \
   "$PYTHON_BIN" "$ROOT_DIR/scripts/deploy_task.py" \
   --rpc "$WS_URL" --task-id "$TASK_ID" \
   --num-shards "$NUM_SHARDS" --threshold "$SHARD_THRESHOLD" \
-  --model "$SMOKE_MODEL" --min-steps 8
+  --model "$SMOKE_MODEL" "${TASK_OPTIONS[@]}"
 
 # 4. Bond the aggregator (leader identity) + tight round cadence.
 ACTIVE_SIGNERS=("${WORKER_SIGNERS[@]:0:$WORKERS}")
@@ -251,6 +269,9 @@ except Exception as exc:
 
 # Register every TaskRegistry worker synchronously before assignment. Starting
 # daemons first used to hide an impossible schedule behind a 10-minute timeout.
+if os.environ["FLCHAIN_STRICT_DEV_GENESIS"] == "1":
+    from scripts.strict_pott_smoke import fingerprint
+    declared = fingerprint(os.environ["SMOKE_MODEL"])
 for signer in signers:
     worker_chain = SubstrateRPCClient(
         os.environ["CHAIN_RPC_URL"], signer_uri=signer, sudo_uri="//Alice", auto_seal=False
@@ -265,6 +286,8 @@ for signer in signers:
             max_concurrent_shards=1,
         ),
     )
+    if os.environ["FLCHAIN_STRICT_DEV_GENESIS"] == "1":
+        worker_chain.set_worker_runtime_fingerprints([declared])
     account = Keypair.create_from_uri(signer).ss58_address
     try:
         print(
@@ -324,7 +347,7 @@ if isinstance(sketch, dict) and "Some" in sketch:
     sketch = sketch["Some"]
 sketch_dim = int(sketch.get("sketch_dim", 0)) if isinstance(sketch, dict) else 0
 trainer = build_trainer(
-    os.environ["SMOKE_MODEL"], batch_size=8, max_grad_norm=0.0008
+    os.environ["SMOKE_MODEL"], batch_size=int(os.environ.get("BATCH_SIZE", "8")), max_grad_norm=0.0008
 )
 if bool(getattr(trainer, "adapter_only", False)):
     vector, _ = flatten_trainable_state(trainer.model)
@@ -370,8 +393,20 @@ if os.environ["SMOKE_EMPTY_EPOCH"] == "1":
         raise SystemExit("empty-epoch setup has malformed block metadata")
     if not (0 <= started <= number < started + grace) or grace < 1:
         raise SystemExit("empty-epoch setup must finish before the grace deadline")
-    if type(transcript) is not bool:
-        raise SystemExit("empty-epoch setup cannot read RequireTranscript")
+    from scripts.strict_pott_smoke import check_gates
+    check_gates(controller, head)
+    if query("FlPow", "DefaultAuditPolicy") is None:
+        raise SystemExit("missing dev audit policy")
+    from scripts.strict_pott_smoke import check_admission
+    from flchain_fl.pott import dataset_root
+
+    # Exercise normal signed calls on an assigned worker. A dataset
+    # precommit made now must never make the current epoch auditable.
+    worker = SubstrateRPCClient(os.environ["CHAIN_RPC_URL"], signer_uri=signers[0],
+                                sudo_uri=None, auto_seal=False)
+    root = dataset_root(list(range(50)), salt=os.urandom(32))
+    worker.commit_task_dataset(task_id, root, 50)
+    check_admission(initial_task, 1, worker.account_id)
     if query("FlPow", "VerifiedCommitments", [task_id]) != []:
         raise SystemExit("empty-epoch setup already has verified work")
     if query("TaskRegistry", "TaskCompletionRequests", [task_id]) is not None:
@@ -379,7 +414,8 @@ if os.environ["SMOKE_EMPTY_EPOCH"] == "1":
     if query("Aggregation", "CanonicalCheckpoint", [task_id, 0]) is not None:
         raise SystemExit("empty-epoch setup already has a checkpoint")
     baseline = dict(task_id=task_id, epoch=1, block_hash=head, block_number=number,
-                    started_at=started, grace_blocks=grace, require_transcript=transcript)
+                    started_at=started, grace_blocks=grace, require_transcript=transcript,
+                    worker=worker.account_id, dataset_root=list(root))
     with open(os.environ["SMOKE_EVIDENCE_FILE"], "w", encoding="utf-8") as output:
         json.dump(baseline, output, sort_keys=True)
     print({"empty_epoch_baseline": baseline}, flush=True)
@@ -444,6 +480,7 @@ for ((i = 1; i <= WORKERS; i++)); do
     FLCHAIN_THRESHOLD_UNMASK=1 \
     FLCHAIN_THRESHOLD_UNMASK_STATE_DIR="$WORKER_STATE_DIR/threshold" \
     FLCHAIN_RECEIPT_DIR="$RECEIPT_ROOT/worker-$i" \
+    FLCHAIN_POTT_DIR="$WORKER_STATE_DIR/pott" \
     FLCHAIN_DP_STATE_FILE="$WORKER_STATE_DIR/dp-accountant.json" \
     FLCHAIN_VRF_SEED_FILE="$WORKER_STATE_DIR/vrf.seed" \
     FLCHAIN_PREPARED_PAYLOAD_DIR="$WORKER_STATE_DIR/prepared-payloads" \
@@ -537,6 +574,19 @@ while time.monotonic() < deadline:
                 raise SystemExit("empty-epoch initial grace window changed")
             empty_state(before_hash)
             empty_state(block_hash)
+            for snapshot in (before_hash, block_hash):
+                entry = query_at(snapshot, "TaskRegistry", "WorkerDatasetCommitments",
+                                 [task_id, baseline["worker"]])
+                if not entry or entry["effective_from_epoch"] != 2 or entry["n_records"] != 50:
+                    raise SystemExit("dataset did not become eligible in epoch two")
+                from flchain_fl.chain_client import _hash32_bytes
+                if list(_hash32_bytes(entry["data_root"])) != baseline["dataset_root"]:
+                    raise SystemExit("dataset changed during recovery")
+                from scripts.strict_pott_smoke import check_gates
+                check_gates(chain, snapshot)
+            from scripts.strict_pott_smoke import check_admission
+            check_admission(after, 2, baseline["worker"])
+            empty_state(chain._get_finalized_head_hash())
             print(json.dumps(dict(smoke="PASS", variant="empty-epoch", task_id=task_id,
                                   skipped_epoch=1, epoch=2, skip_block=next_block,
                                   skip_block_hash=block_hash, finalized_head=head,
@@ -567,7 +617,14 @@ task_id = int(os.environ["TASK_ID"])
 shards = [int(raw) for raw in os.environ["SMOKE_SHARDS"].split(",") if raw.strip()]
 deadline = time.time() + float(os.environ["SMOKE_TIMEOUT_SECONDS"])
 last = ""
+bound_head = None
 while time.time() < deadline:
+    if os.environ["SMOKE_STRICT_POTT"] == "1" and bound_head is None:
+        from scripts.strict_pott_smoke import strict_cohort_ready
+        current = chain._get_finalized_head_hash()
+        if strict_cohort_ready(chain, task_id, current):
+            bound_head = current
+            print({"strict_transcripts": 3, "epoch": 2, "finalized_head": current}, flush=True)
     per_shard: dict[int, dict] = {}
     for shard in shards:
         checkpoint = chain.get_canonical_checkpoint(task_id, shard_index=shard)
@@ -597,6 +654,12 @@ while time.time() < deadline:
     if all(
         info["checkpoint"] is not None and info["reports"] for info in per_shard.values()
     ):
+        if os.environ["SMOKE_STRICT_POTT"] == "1":
+            from scripts.strict_pott_smoke import check_gates
+            if bound_head is None:
+                time.sleep(3)
+                continue
+            check_gates(chain, chain._get_finalized_head_hash())
         # Multi-shard: the barrier must have advanced the training epoch
         # past 1 (each shard finalized round 1 for epoch 1).
         epoch = int(chain.get_task_epoch(task_id))

@@ -37,7 +37,7 @@ TASK = 4
 @pytest.mark.parametrize(
     "method", ["set_worker_runtime_fingerprints", "set_verifier_runtime_fingerprints"]
 )
-def test_runtime_fingerprint_declaration_uses_real_h256_scale_encoding(method):
+def test_runtime_fingerprint_declaration_uses_bounded_scale_encoding(method):
     from scalecodec.base import RuntimeConfigurationObject
     from scalecodec.type_registry import load_type_registry_preset
 
@@ -52,7 +52,7 @@ def test_runtime_fingerprint_declaration_uses_real_h256_scale_encoding(method):
         def compose_call(self, **call):
             assert call["call_module"] == "TaskRegistry"
             assert call["call_function"] == method
-            encoded = runtime.create_scale_object("Vec<H256>").encode(
+            encoded = runtime.create_scale_object("(Vec<[u8; 32]>)").encode(
                 call["call_params"]["fingerprints"]
             )
             assert str(encoded) == "0x" + golden["scale_hex"]

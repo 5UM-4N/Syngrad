@@ -131,7 +131,8 @@ def main():
             name, version = line.split("==", 1)
             pinned[name.lower()] = version
     if (
-        runtime["torch"] != pinned["torch"]
+        ".".join(runtime["python"].split(".")[:2]) != (repo / "docker/.python-version").read_text().strip()
+        or runtime["torch"] != pinned["torch"]
         or runtime["numpy"] != pinned["numpy"]
         or runtime["gloo"] is not True
         or runtime["cuda_available"] is not False

@@ -6593,7 +6593,8 @@ def _resolve_round_epoch(chain_client, task_id: int, fallback_epoch: int) -> int
 
 
 def _finalized_round_wait_reason(
-    chain_client, task_id: int, shard_index: int, epoch: int
+    chain_client, task_id: int, shard_index: int, epoch: int, *,
+    pott_session=None, steps: int | None = None, loader=None,
 ) -> str | None:
     """Why this shard's round for ``epoch`` is not yet workable, or ``None``.
 
@@ -6610,11 +6611,13 @@ def _finalized_round_wait_reason(
     Returns ``None`` once the finalized authority is a LIVE round of
     ``epoch`` — exactly the state the aggregator accepts. Backends without a
     finalized authority reader keep the previous (ungated) behaviour. A
-    failed read is a reason to wait, never a round failure.
+    failed read is a reason to wait, never a round failure. A substrate
+    PoTT session also needs its own dataset at this exact head before
+    training. Prepared payload recovery remains ahead of this gate.
     """
     reader = getattr(chain_client, "get_finalized_receipt_authority", None)
     if not callable(reader):
-        return None
+        return "missing finalized PoTT authority" if pott_session is not None else None
     try:
         authority = reader(int(task_id), shard_index=int(shard_index))
     except Exception as exc:  # noqa: BLE001 - transient: wait and re-poll
@@ -6626,6 +6629,15 @@ def _finalized_round_wait_reason(
     finalized_epoch = authority.get("task_epoch")
     if type(finalized_epoch) is not int or finalized_epoch != int(epoch):
         return f"finalized task epoch is {finalized_epoch}, not {int(epoch)}"
+    if pott_session is not None:
+        head = authority.get("finalized_head")
+        if not head or loader is None or type(steps) is not int or steps < 1:
+            return "incomplete finalized PoTT context"
+        try:
+            entry = chain_client.get_dataset_commitment(int(task_id), block_hash=head)
+        except Exception as exc:  # noqa: BLE001 - transient RPC failure
+            return f"finalized dataset unavailable: {str(exc)[:120]}"
+        return pott_session.dataset_wait_reason(entry, epoch, steps, loader)
     return None
 
 
@@ -8070,12 +8082,22 @@ def main() -> int:
                     ),
                     flush=True,
                 )
+            config.worker.local_steps = _resolve_min_local_steps(
+                chain_client, base_local_steps
+            )
             if resumed is None and task_profile == "V2Sketch":
                 # Wait for finality BEFORE arming the watchdog or training:
                 # this is protocol pacing, not a round failure, so it emits
                 # no round_error and spends no DP budget or training time.
                 wait_reason = _finalized_round_wait_reason(
-                    chain_client, config.chain.task_id, shard_index, epoch
+                    chain_client, config.chain.task_id, shard_index, epoch,
+                    pott_session=(
+                        worker.pott_session
+                        if isinstance(chain_client, SubstrateRPCClient)
+                        else None
+                    ),
+                    steps=config.worker.local_steps,
+                    loader=trainer.data_loader,
                 )
                 if wait_reason is not None:
                     if finality_wait_logged != (epoch, wait_reason):
@@ -8133,9 +8155,6 @@ def main() -> int:
                     time.sleep(max(round_interval_seconds, 3.0))
                     continue
 
-            config.worker.local_steps = _resolve_min_local_steps(
-                chain_client, base_local_steps
-            )
             # Arm the hard per-round deadline for the ENTIRE iteration body,
             # including every remaining chain RPC and aggregator call below.
             # Disarmed before the idle inter-round sleep (and in the finally)

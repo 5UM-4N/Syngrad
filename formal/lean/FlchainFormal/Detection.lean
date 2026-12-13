@@ -3,9 +3,9 @@ import FlchainFormal.Params
 /-!
 # PoTT spot-check detection probability and partial cheating
 
-Slice of the FL-PoW audit-economics formalization. Everything is transcribed
-from FLChain at commit `22d75cffca3e59922edfa3c8cf82b55a0dc6c469`
-(runtime spec 52 / FL protocol 13).
+The spec 52 sampler and economics at `22d75cf` still apply in spec 54
+(`b4a5dee`, FL protocol 13), with the current upper bound of 500 steps.
+The ideal draw assumption excludes hash bias and beacon manipulation.
 
 Contents
 
@@ -50,11 +50,8 @@ has at least 50 leaves. -/
 def minTrainSteps : Nat := 50
 
 /-- `type MaxTrainSteps = ConstU32<500>` (`chain/runtime/src/lib.rs:852`).
-NOT an absolute cap on `k`: admission rejects only
-`num_steps > max(MaxTrainSteps, task.min_train_steps)`
-(`chain/pallets/fl-pow/src/verification.rs:97`), so a task that declares a
-larger `min_train_steps` admits longer transcripts. Theorems below hold for
-every `k`; this constant is used only for runtime instances. -/
+Spec 53 made this an absolute admission cap. Task minima above the same
+limit are rejected. The sampling theorems are parameterized by k. -/
 def maxTrainSteps : Nat := 500
 
 /-- `type EconomicSafetyMarginX100 = ConstU32<300>`, i.e. `lambda = 3`

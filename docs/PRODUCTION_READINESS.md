@@ -488,7 +488,7 @@ The tooling now separates selection from evidence:
 # worker A: private calibration reveal shard
 python scripts/calibrate_audit_epsilon.py --phase calibration \
   --campaign-id cpu-v1 --host-id host-a --model mnist-cnn \
-  --rounds 400 --steps 50 --audited-steps 3 \
+  --rounds 400 --steps 50 --audited-steps 5 \
   --emit-reveals calibration.json.gz
 
 # verifier B: cross-machine calibration report
@@ -646,8 +646,8 @@ runtime required a commitment to open. A qualifying assigned cohort can now
 bootstrap preparation authority; verified work is still required to close
 commits, and unopened assigned siblings are frozen into the epoch barrier.
 Empty-epoch rescue atomically closes old live rounds instead of relabelling
-their authority. Runtime-fingerprint declarations now use canonical H256 hex,
-with shared Rust/actual-Python-SCALE golden coverage. Unit/runtime tests cover
+their authority. Fingerprint declarations supply the one-field bounded vector
+from node metadata, with shared Rust and Python SCALE golden coverage. Unit/runtime tests cover
 negative admission, empty attempts and atomic rollback; the separate process
 evidence above establishes live bootstrap only for its recorded revision.
 The in-memory backend does not implement scheduler/cohort or cryptographic
@@ -659,15 +659,35 @@ The standard operator also drives the spec-46 empty-epoch rescue (ADR 0057).
 It checks one finalized task-level snapshot before normal V1/V2 progression;
 the grace window, zero-work gate and completion-drain exclusion remain
 authoritative on chain. Unit/operator-loop tests cover those gates, dispatch
-races and restart/reconnect behavior. The `empty-epoch` smoke variant
-exercises generic zero-work recovery on the dev chain: no worker daemon
-runs, and a finalized epoch-1 baseline is captured before the grace
-deadline. Acceptance requires the finalized skip event, the 1-to-2 state
-transition after the deadline, zero verified contributions and no
-checkpoint; unreadable evidence fails. The dev genesis has
-`RequireTranscript=false`, so the dedicated `RequireTranscript=true`
-first-epoch admission/recovery acceptance remains OPEN. Ordinary
-successful round variants also do not establish that gate.
+races and restart/reconnect behavior. The `empty-epoch` variant uses
+a fresh development genesis with `RequireTranscript=true` and
+`RequirePayloadRoot=true`. It declares actual runtime fingerprints before
+assignment and signs a dataset precommit in epoch one. Acceptance requires
+`DatasetCommitmentMissing` in epoch one, a finalized skip after the grace
+deadline, the same dataset becoming eligible in epoch two, and
+`TranscriptMetaMissing` for a submission without its transcript binding.
+Both gates must stay enabled. No verified contribution or checkpoint may
+appear. An RPC failure or unreadable evidence fails the run.
+
+Run `SMOKE_EMPTY_EPOCH=1 SMOKE_TIMEOUT_SECONDS=600 bash scripts/three_daemon_smoke.sh`
+with a local source build as in the live workflow. Stop it with
+`bash scripts/three_daemon_smoke.sh down`. The regular successful round
+variants use permissive development genesis.
+
+The positive control is `SMOKE_STRICT_POTT=1 SMOKE_TIMEOUT_SECONDS=750 bash scripts/three_daemon_smoke.sh`.
+Use a separate fresh run after stopping the previous one. This variant
+uses a zero reward budget, a halted chain and separate worker state.
+It requires three bound epoch-two submissions plus an attested checkpoint,
+loss report and signed receipts. Each demo worker has 128 records and trains
+50 steps of two records. The total sample count must fit the on-chain
+record count. For a deployment, select a calibrated profile and a large
+enough dataset for the entire difficulty range before assignment. A worker
+that cannot prove dataset eligibility waits before training. Never erase
+pending privacy or submission state to bypass recovery.
+
+The strict development policy carries an uncalibrated manifest marker.
+A calibrated policy and independent audit committee still need separate
+acceptance. See [ADR 0089](adr/0089-spec54-revalidation.md).
 
 ## C. Launch-shape dependent
 

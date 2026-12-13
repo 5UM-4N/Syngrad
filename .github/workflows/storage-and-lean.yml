@@ -6,12 +6,22 @@ on:
       - ".github/workflows/storage-and-lean.yml"
       - "fl/**"
       - "formal/lean/**"
+      - "formal/tla/**"
+      - "scripts/check_audit_models.sh"
+      - "docs/evidence/2026-11-12/**"
+      - "chain/runtime/src/lib.rs"
+      - "chain/pallets/**"
   push:
     branches: ["main"]
     paths:
       - ".github/workflows/storage-and-lean.yml"
       - "fl/**"
       - "formal/lean/**"
+      - "formal/tla/**"
+      - "scripts/check_audit_models.sh"
+      - "docs/evidence/2026-11-12/**"
+      - "chain/runtime/src/lib.rs"
+      - "chain/pallets/**"
 
   workflow_dispatch:
     inputs:
@@ -96,3 +106,5 @@ jobs:
           build: "true"
           use-github-cache: "false"
           use-mathlib-cache: "false"
+      - name: Check bounded audit and reward lifecycles
+        run: bash scripts/check_audit_models.sh

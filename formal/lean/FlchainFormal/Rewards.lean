@@ -1,9 +1,9 @@
 import FlchainFormal.Params
 
 /-!
-# Reward settlement and the live quality factor (FLChain spec 52 / FL protocol 13)
+# Reward settlement and the live quality factor (FLChain spec 54 / FL protocol 13)
 
-Transcribed from the repository at commit
+The unchanged quality formula and settlement arithmetic originate at commit
 `22d75cffca3e59922edfa3c8cf82b55a0dc6c469`:
 
 * `chain/pallets/rewards/src/contribution.rs:227-249` — `quality_factor_bps`
@@ -37,10 +37,7 @@ def maxLossDeltaMilli : Nat := 1000
 /-- `InitialWorkerReliabilityBps = ConstU16<5_000>` (chain/runtime/src/lib.rs:584). -/
 def initialWorkerReliabilityBps : Nat := 5000
 
-/-- `MinTaskRewardBudget = ConstU128<10_000>` (chain/runtime/src/lib.rs:620).
-`create_task` only checks `reward_budget >= MinTaskRewardBudget`
-(chain/pallets/task-registry/src/lib.rs:1164-1167); there is no divisibility
-requirement against `BaseRewardPerCommitment`. -/
+/-- Minimum funded budget. Active budgets must also be whole base units. -/
 def minTaskRewardBudget : Nat := 10000
 
 /-- `u128::MAX`, the saturation point of `saturating_mul` on balances. -/
@@ -631,49 +628,42 @@ theorem no_overflow_u128 (p f rel M : Nat) (d a : Int) (hp : p < 2 ^ 32) (hf : f
 
 /-! ## 3. Reliability: what a worker can actually reach -/
 
-/-- `note_worker_audit` (chain/pallets/task-registry/src/lib.rs:2435-2447): an exponential moving
-average `((current * 7 + target) / 8).min(10_000)` with `target = 10_000` on a
-passed audit and `0` on a failed one; `u32` arithmetic, floor division.  This
-and registration (which copies the previous value or stamps the initial one,
-chain/pallets/task-registry/src/lib.rs:1082-1085) are the only writers of the stored
-reliability. -/
+/-- Spec 53+ rounds PASS upward and FAIL downward in note_worker_audit.
+All weighted intermediates fit in u32 for the stored u16 input. -/
 def reliabilityStep (r : Nat) (passed : Bool) : Nat :=
-  min ((r * 7 + (if passed then 10000 else 0)) / 8) 10000
+  if passed then min ((7 * r + 10000 + 7) / 8) 10000
+  else min (7 * r / 8) 10000
 
-/-- Stored reliability after a sequence of audit verdicts. -/
 def reliabilityAfter (r0 : Nat) (verdicts : List Bool) : Nat :=
   verdicts.foldl reliabilityStep r0
 
-theorem reliabilityStep_le_9993 (r : Nat) (b : Bool) (h : r ≤ 9993) :
-    reliabilityStep r b ≤ 9993 := by
-  unfold reliabilityStep
-  cases b <;> simp <;> omega
+theorem reliability_width (r : Nat) (h : r ≤ 65535) :
+    7 * r + 10000 + 7 < 4294967296 := by omega
 
-/-- 9993 is a fixed point of the passing step: the floor stops the average
-seven bps short of 10000. -/
-theorem reliability_fixed_point : reliabilityStep 9993 true = 9993 := by decide
+theorem reliability_bound (r : Nat) (p : Bool) : reliabilityStep r p ≤ 10000 := by
+  cases p <;> simp [reliabilityStep] <;> omega
 
-/-- **T15.** Starting at or below 9993, NO sequence of audit verdicts lifts the
-stored reliability above 9993. -/
-theorem reliability_never_exceeds_9993 (r0 : Nat) (verdicts : List Bool) (h : r0 ≤ 9993) :
-    reliabilityAfter r0 verdicts ≤ 9993 := by
-  unfold reliabilityAfter
-  induction verdicts generalizing r0 with
-  | nil => exact h
-  | cons b bs ih => exact ih _ (reliabilityStep_le_9993 r0 b h)
-
-/-- **BREAK (docs: "neutral/full-reliability work earns the full funded base").**
-The premise is unreachable at the runtime constants.  A worker registered at
-`InitialWorkerReliabilityBps = 5000` has, after ANY audit history, a quality
-factor of at most 9996 bps — never 10000 — whatever its pass count, round
-delta and alignment. -/
-theorem full_quality_unreachable_break (p f M : Nat) (d a : Int) (verdicts : List Bool) :
-    qualityBps p f (reliabilityAfter initialWorkerReliabilityBps verdicts) M d a ≤ 9996 := by
-  have hr := reliability_never_exceeds_9993 initialWorkerReliabilityBps verdicts (by decide)
-  have h1 := quality_le_reliabilityFactor p f
-    (reliabilityAfter initialWorkerReliabilityBps verdicts) M d a
-  unfold reliabilityFactor at h1
+theorem pass_improves (r : Nat) (h : r < 10000) : r < reliabilityStep r true := by
+  simp [reliabilityStep]
   omega
+
+theorem fail_decreases (r : Nat) (h : 0 < r) : reliabilityStep r false < r := by
+  simp [reliabilityStep]
+  omega
+
+theorem reliability_fixed_point :
+    reliabilityStep 10000 true = 10000 ∧ reliabilityStep 9993 true = 9994 ∧
+    reliabilityStep 9993 false = 8743 := by decide
+
+set_option maxRecDepth 4096
+
+def streak (n : Nat) : Nat :=
+  reliabilityAfter initialWorkerReliabilityBps (List.replicate n true)
+
+theorem reaches_full : streak 52 = 9999 ∧ streak 53 = 10000 := by decide +kernel
+
+theorem full_quality_example :
+    qualityBps 53 0 (streak 53) maxLossDeltaMilli 0 0 = 10000 := by decide +kernel
 
 /-- A freshly registered, never-audited worker with neutral signals is at 7500
 bps, and one passed audit moves it to 7812. -/
@@ -912,14 +902,10 @@ theorem full_draws_imply_funded (base pool : Nat) (l : List Entry)
 
 /-! ### Pool funding (escrow draws) -/
 
-/-- `draw_task_reward` on the non-corrupt path (chain/pallets/task-registry/src/lib.rs:2275-2277):
-`draw = requested.min(escrow)`.  A PARTIAL draw is possible. -/
-def draw (base escrow : Nat) : Nat := min base escrow
+/-- Effective contribution funding after the full-base escrow precheck.
+Covers successful reserve transfers. A legacy short remainder earns no credit. -/
+def draw (base escrow : Nat) : Nat := if base ≤ escrow then base else 0
 
-/-- Pool contribution and RECORDED commitment count of `n` successive admitted
-commitments against one task escrow (chain/pallets/rewards/src/lib.rs:2421-2431, 2491): each
-commitment draws `min(base, escrow)`; a zero draw records nothing; ANY non-zero
-draw records one full commitment. -/
 def fundEpoch (base : Nat) : Nat → Nat → Nat × Nat
   | _, 0 => (0, 0)
   | escrow, n + 1 =>
@@ -935,11 +921,11 @@ theorem fundEpoch_of_multiple (base k n : Nat) (hb : 0 < base) :
   | zero => simp [fundEpoch]
   | succ n ih =>
     cases k with
-    | zero => simp [fundEpoch, draw]
+    | zero => simp [fundEpoch, draw, Nat.not_le_of_gt hb]
     | succ k =>
       have hd : draw base (base * (k + 1)) = base := by
         unfold draw
-        exact Nat.min_eq_left (Nat.le_mul_of_pos_right _ (by omega))
+        exact if_pos (Nat.le_mul_of_pos_right _ (by omega))
       have hsub : base * (k + 1) - base = base * k := by
         rw [Nat.mul_succ]; omega
       have hmin : min (k + 1) (n + 1) = min k n + 1 := by omega
@@ -950,18 +936,28 @@ theorem fundEpoch_of_multiple (base k n : Nat) (hb : 0 < base) :
         simp only [Nat.ne_of_gt hb, ↓reduceIte]
       rw [step, ih k, hmin, Nat.mul_succ, Nat.add_comm base, Nat.add_comm 1]
 
-/-- **BREAK (pool can be short of `base × recorded commitments`).** The repo's
-own regression `reward_pool_is_capped_by_task_escrow`
-(chain/pallets/rewards/src/tests.rs:2331) is this instance: escrow 150, base
-100, three commitments → pool 150 for TWO recorded commitments.  The same tail
-arises from a budget of 10050 ≥ `MinTaskRewardBudget` after 99 full draws. -/
-theorem short_pool_reachable_break :
-    fundEpoch baseRewardPerCommitment 150 3 = (150, 2) ∧
-    minTaskRewardBudget ≤ 10050 ∧
-    fundEpoch baseRewardPerCommitment (10050 - 99 * baseRewardPerCommitment) 3 = (150, 2) := by
-  decide
+theorem full_draw_or_zero (base escrow : Nat) :
+    draw base escrow = base ∨ draw base escrow = 0 := by
+  unfold draw
+  split <;> simp
 
-/-- **BREAK (settlement order matters when the pool is short).** Two workers
+theorem funding_exact (base escrow n : Nat) :
+    (fundEpoch base escrow n).1 = base * (fundEpoch base escrow n).2 := by
+  induction n generalizing escrow with
+  | zero => simp [fundEpoch]
+  | succ n ih =>
+    simp only [fundEpoch]
+    split
+    · simp
+    · rename_i h
+      have hfull := (full_draw_or_zero base escrow).resolve_right h
+      rw [ih, Nat.mul_add, Nat.mul_one, hfull]
+
+theorem legacy_remainder_uncredited :
+    fundEpoch baseRewardPerCommitment 150 3 = (100, 1) ∧
+    fundEpoch baseRewardPerCommitment 50 1 = (0, 0) := by decide
+
+/-- **Counterfactual short pool supplied directly to settle.** Two workers
 with one commitment each and the reachable factor 7812 (one passed audit,
 `fresh_worker_quality`) over the short pool of 150: whoever is settled first
 gets 78, the other 72.  Worker 1's payout therefore depends on the order. -/
@@ -970,8 +966,7 @@ theorem short_pool_order_dependence_break :
     payoutOf 1 (settle baseRewardPerCommitment 150 [⟨2, 1, 7812⟩, ⟨1, 1, 7812⟩]).1 = 72 := by
   decide
 
-/-- The shortfall is not attributed to the commitment whose draw was partial:
-it lands on whoever is settled last, here a worker whose uncapped claim (100)
+/-- In a hypothetical underfunded pool, the shortfall lands on whoever is settled last, here a worker whose uncapped claim (100)
 is larger than the one settled first. -/
 theorem short_pool_last_settled_bears_shortfall :
     (settle baseRewardPerCommitment 150 [⟨1, 1, 10000⟩, ⟨2, 1, 10000⟩]).1 = [(1, 100), (2, 50)] ∧
@@ -1031,10 +1026,7 @@ theorem unaudited_paid_as_audited (base count p rel M : Nat) :
   have h' : avgAlignment [] = 10000 := by simp [avgAlignment]
   rw [h, h', quality_independent_of_passes p]
 
-/-- **T25'.** At full stored reliability the unaudited worker collects the
-entire funded base (hypothesis `10000 ≤ rel`; see
-`full_quality_unreachable_break` for why this is not reachable from the
-runtime's initial reliability). -/
+/-- **T25'.** At full reliability the unaudited worker collects the funded base. -/
 theorem unaudited_full_reliability_collects_full_base (base count rel M : Nat) (a : Int)
     (hrel : 10000 ≤ rel) (hno : base * count * 10000 ≤ u128Max) :
     uncappedReward base count (qualityBps 0 0 rel M 0 a) = base * count := by
@@ -1043,9 +1035,7 @@ theorem unaudited_full_reliability_collects_full_base (base count rel M : Nat) (
   rw [hq]
   exact uncappedReward_full base count hno
 
-/-- **T25''.** What an unaudited worker actually collects at the runtime
-constants: 75 of 100 when freshly registered, and at most 99 of 100 per single
-commitment after any audit history. -/
+/-- **T25''.** Freshly registered, neutral work receives 75 of 100. -/
 theorem unaudited_runtime_payout :
     uncappedReward baseRewardPerCommitment 1
       (qualityBps 0 0 initialWorkerReliabilityBps maxLossDeltaMilli 0 10000) = 75 := by
@@ -1061,24 +1051,12 @@ theorem below_9996_pays_less_than_base (base count quality : Nat)
   have h : base * count * quality ≤ base * count * 9996 := Nat.mul_le_mul_left _ hq
   omega
 
-/-- **BREAK (payout form of `full_quality_unreachable_break`).** A worker
-registered at the runtime's initial reliability is paid strictly less than
-`base × commitments` in EVERY epoch, for every commitment count, audit history,
-round delta and alignment. -/
-theorem initial_worker_never_full_base_break (base count p f M : Nat) (d a : Int)
-    (verdicts : List Bool) (hno : base * count * 10000 ≤ u128Max) (hpos : 1 ≤ base * count) :
-    uncappedReward base count
-      (qualityBps p f (reliabilityAfter initialWorkerReliabilityBps verdicts) M d a) <
-      base * count :=
-  below_9996_pays_less_than_base base count _ hno
-    (full_quality_unreachable_break p f M d a verdicts) hpos
-
-theorem runtime_single_commitment_never_full (p f M : Nat) (d a : Int) (verdicts : List Bool) :
+/-- Arithmetic eligibility only. The halt and liability gates apply before payment. -/
+theorem runtime_single_commitment_full :
     uncappedReward baseRewardPerCommitment 1
-      (qualityBps p f (reliabilityAfter initialWorkerReliabilityBps verdicts) M d a) ≤ 99 := by
-  have hq := full_quality_unreachable_break p f M d a verdicts
-  rw [runtime_single_commitment_payout _ (by omega)]
-  omega
+      (qualityBps 53 0 (streak 53) maxLossDeltaMilli 0 0) = 100 := by
+  rw [full_quality_example]
+  decide
 
 /-! ## 6. Rounding inside the factor -/
 
@@ -1166,9 +1144,6 @@ example : qualityBps 0 2 8000 maxLossDeltaMilli 0 10000 ≤
     qualityBps 5 2 8000 maxLossDeltaMilli 0 10000 :=
   quality_monotone_passes _ _ _ _ _ _ _ (by decide)
 
-example : reliabilityAfter initialWorkerReliabilityBps (List.replicate 200 true) ≤ 9993 :=
-  reliability_never_exceeds_9993 _ _ (by decide)
-
 example : reward baseRewardPerCommitment 4 9000 250 ≤ 250 := reward_le_pool _ _ _ _
 
 example : uncappedReward baseRewardPerCommitment 4 9000 ≤ baseRewardPerCommitment * 4 :=
@@ -1206,10 +1181,7 @@ example : performanceBps maxLossDeltaMilli 1000 10000 ≤
 example : 4000 ≤ performanceBps maxLossDeltaMilli 1000 0 := free_rider_ge_4000 _ _
 
 example : uncappedReward baseRewardPerCommitment 40
-    (qualityBps 80 0 (reliabilityAfter initialWorkerReliabilityBps (List.replicate 80 true))
-      maxLossDeltaMilli 0 10000) < baseRewardPerCommitment * 40 :=
-  initial_worker_never_full_base_break _ _ _ _ _ _ _ _ (runtime_no_saturation 40 (by decide))
-    (by decide)
+    (qualityBps 80 0 (streak 80) maxLossDeltaMilli 0 10000) = 4000 := by decide +kernel
 
 example : ∀ p ∈ (settle baseRewardPerCommitment 150 [⟨1, 1, 7812⟩, ⟨2, 1, 7812⟩]).1,
     ∃ e ∈ [(⟨1, 1, 7812⟩ : Entry), ⟨2, 1, 7812⟩],
@@ -1273,9 +1245,7 @@ example : (1 + 4294967295) * reliabilityFactor 10000 * performanceNat maxLossDel
       ≤ u128Max ∧ (1 + 4294967295 + 4294967295) * 10000 ≤ u128Max :=
   no_overflow_u128 _ _ _ _ _ _ (by decide) (by decide)
 
-example : qualityBps 50 0 (reliabilityAfter initialWorkerReliabilityBps (List.replicate 50 true))
-    maxLossDeltaMilli 0 10000 ≤ 9996 :=
-  full_quality_unreachable_break _ _ _ _ _ _
+example : qualityBps 50 0 (streak 50) maxLossDeltaMilli 0 10000 < 10000 := by decide +kernel
 
 example : uncappedReward baseRewardPerCommitment 1 7812 + uncappedReward baseRewardPerCommitment 1 7812
     ≤ uncappedReward baseRewardPerCommitment (1 + 1) 7812 :=
@@ -1290,9 +1260,7 @@ example : qualityBps 0 0 5000 maxLossDeltaMilli 1000 0 ≤
   quality_gain_le_4_fixed_reliability _ _ _ _ _ _ _ _
 
 example : uncappedReward baseRewardPerCommitment 1
-    (qualityBps 60 0 (reliabilityAfter initialWorkerReliabilityBps (List.replicate 60 true))
-      maxLossDeltaMilli 0 10000) ≤ 99 :=
-  runtime_single_commitment_never_full _ _ _ _ _ _
+    (qualityBps 60 0 (streak 60) maxLossDeltaMilli 0 10000) = 100 := by decide +kernel
 
 example : uncappedReward baseRewardPerCommitment 5 (qualityBps 0 0 10000 maxLossDeltaMilli 0 0) =
     baseRewardPerCommitment * 5 :=
@@ -1350,8 +1318,6 @@ example : uncappedReward baseRewardPerCommitment 5 (qualityBps 0 0 10000 maxLoss
 #print axioms quality_antitone_failures
 #print axioms no_overflow_i128
 #print axioms no_overflow_u128
-#print axioms reliability_never_exceeds_9993
-#print axioms full_quality_unreachable_break
 #print axioms reward_le_pool
 #print axioms uncappedReward_le_base_mul_count
 #print axioms uncappedReward_rounding
@@ -1363,7 +1329,6 @@ example : uncappedReward baseRewardPerCommitment 5 (qualityBps 0 0 10000 maxLoss
 #print axioms settle_funded_perm
 #print axioms full_draws_imply_funded
 #print axioms fundEpoch_of_multiple
-#print axioms short_pool_reachable_break
 #print axioms short_pool_order_dependence_break
 #print axioms free_rider_ge_4000
 #print axioms single_report_is_median
@@ -1375,9 +1340,7 @@ example : uncappedReward baseRewardPerCommitment 5 (qualityBps 0 0 10000 maxLoss
 #print axioms quality_gain_le_8_no_failures
 #print axioms unaudited_paid_as_audited
 #print axioms unaudited_full_reliability_collects_full_base
-#print axioms runtime_single_commitment_never_full
 #print axioms below_9996_pays_less_than_base
-#print axioms initial_worker_never_full_base_break
 #print axioms fresh_worker_quality
 #print axioms short_pool_last_settled_bears_shortfall
 #print axioms penalty_rounding
@@ -1386,6 +1349,16 @@ example : uncappedReward baseRewardPerCommitment 5 (qualityBps 0 0 10000 maxLoss
 #print axioms performance_le_neutral
 #print axioms performance_range_tight
 #print axioms quality_min_attained
+#print axioms reliability_width
+#print axioms reliability_bound
+#print axioms pass_improves
+#print axioms fail_decreases
+#print axioms reaches_full
+#print axioms full_quality_example
+#print axioms full_draw_or_zero
+#print axioms funding_exact
+#print axioms legacy_remainder_uncredited
+#print axioms runtime_single_commitment_full
 #print axioms reliability_fixed_point
 #print axioms quality_rounding
 #print axioms settle_residue

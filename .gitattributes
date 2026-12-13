@@ -1,4 +1,9 @@
 *.sh text eol=lf
+# The replay contract binds the actual bytes, including the final newline.
+fl/examples/compute-workloads/train.txt text eol=lf
+docker/.python-version text eol=lf
+docker/requirements.*.in text eol=lf
+docker/requirements.*.lock text eol=lf
 # The manifest hashes raw schema bytes. Release builds also ship the exact lock.
 *.proto text eol=lf
 fl/uv.lock text eol=lf

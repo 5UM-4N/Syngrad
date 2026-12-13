@@ -6,6 +6,7 @@ COPY docker/requirements.general-cpu.lock /opt/flchain-build/general.lock
 COPY wheels /opt/flchain-build/wheels
 RUN python -m pip install --no-index --only-binary=:all: --require-hashes \
     --find-links=/opt/flchain-build/wheels -r /opt/flchain-build/general.lock \
+    && python -m pip check \
     && rm -rf /opt/flchain-build/wheels \
     && python -c 'import torch; assert torch.__version__ == "2.13.0+cpu"'
 COPY fl/flchain_fl /opt/flchain/flchain_fl

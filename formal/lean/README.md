@@ -1,8 +1,10 @@
 # FLChain FL-PoW economics in Lean 4
 
-Machine-checked statements about the FL-PoW audit layer's arithmetic and
-incentives, transcribed from the Rust at commit `22d75cf` (runtime spec 52 /
-FL protocol 13). Each definition cites the `path:line` it mirrors.
+The current entry points model runtime spec 54 and FL protocol 13
+(runtime sources at `b4a5dee`). Some unchanged arithmetic and the proof
+history cite the original spec 52 revision. The `Spec52/` namespace
+keeps the earlier lifecycle and alignment counterexamples separate.
+The current modules reuse the common voting, challenge and scoring primitives.
 
 This is not a proof that the protocol is unbreakable. Each file proves what
 holds under named assumptions and proves concrete counterexamples (`break_*`
@@ -34,5 +36,29 @@ The build prints one `#print axioms` line per headline theorem. Only
 | `Alignment.lean` | `alignment_bps` and the robust outlier statistic |
 | `Selection.lean` | Audit selection arithmetic, entropy grinding, committee capture and challenge |
 
-If the Rust changes, the cited lines and the transcribed definitions must be
-re-checked by hand; nothing links the Lean to the Rust mechanically.
+The Python checks in `fl/tests/test_spec54_math.py` compare the 13 shared
+constants with runtime sources, exercise all 451 supported step counts,
+and check the ideal sampling distribution on small exhaustive domains.
+They also check economic assumptions and the zero-failure sample size.
+Source checks detect drift in selected expressions. Changes to the Rust
+implementation still need review against the model.
+
+## Spec 54 scope
+
+* The reliability update rounds a successful increment up. From the initial
+  reliability, 53 consecutive successes can reach full quality. Funding
+  requires the complete base amount.
+* Alignment uses the clipped cohort in both the aggregate and the subtraction.
+  The equivalence result assumes a fixed cap. Changing the median can change it.
+* Committee timeout, reserve rollback, and halt/resume proofs are conditional
+  on the stated inputs. The model treats the operator gate as given.
+  It does not prove governance, real-world identity independence or liveness.
+
+From the repository root, run `bash scripts/check_audit_models.sh` with
+Java and curl. For offline runs, set `TLA2TOOLS_JAR` to a local copy of
+the pinned jar. Both paths verify its SHA-256. TLC checks the two spec 52
+baselines and `formal/tla/Spec54.tla`. The last model covers one commitment,
+a bounded challenge history, one possible re-audit and one FL liability.
+The halt property allows audits to continue while the payout state is frozen.
+The model checks safety and timeout availability, without assuming a fair
+scheduler. State counts are specific to the supplied configurations.
