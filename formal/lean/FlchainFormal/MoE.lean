@@ -17,7 +17,7 @@ are hypotheses, never conclusions.
 Theorems whose name starts with `break_` are machine-checked
 counterexamples to a property one might want.
 
-Sections 11 to 13 give the corrected rules for the three problems those
+Sections 11 to 14 give the corrected rules for the problems those
 counterexamples found, with their guarantees:
 * 11, routing check: PASS iff no group beats the claimed one by more than
   `2ε` (exact arithmetic). Never fails an honest worker; `2ε` is the least
@@ -46,6 +46,17 @@ counterexamples found, with their guarantees:
   groups are at least `(1 - p) G` for an assumed per-group release bound
   `p`; without release the expected landed fraction equals the on-time
   probability (`expected_landed_no_release`), the same yardstick.
+* 14, stall penalty (ADR 0090 takes the first reading of invariant 3): a
+  released round slashes each member that missed an on-chain obligation by
+  `π` and pays each member that kept them `κ ≤ R` from the slashed amount.
+  With `(n - 1)·κ ≤ π` the slashed amount covers every keeper
+  (`treasury_nonneg`); an honest member never ends a round below zero
+  (`keeper_never_loses`), so participation no longer depends on the release
+  probability (`honest_payoff_pen_nonneg`); stalling, alone or by a coalition
+  that pays itself, is strictly worse than keeping once outside gains stay
+  below `π` (`stall_unprofitable`, `coalition_stall_loses`). Attribution is a
+  hypothesis (timely messages are included); `break_missed_inclusion_slashed`
+  and `honest_payoff_with_miss_iff` show and price its failure.
 
 Section 1 covers one job per group; `trainAllR_perm` and
 `trainAllR_replica_perm` extend it to several replicas aggregated inside
@@ -1563,6 +1574,187 @@ theorem all_land_unchanged_by_release (D t G : Nat) (s : Nat → GStatus) :
   · intro h g hg
     exact crank_preserves_finalized D t s g (h g hg)
 
+/-! ## 14. The stall penalty (ADR 0090)
+
+Decision (ADR 0090): invariant 3 means "the epoch advances only with no expected
+group open" (`advance_needs_terminal`), and a released round is settled with a
+penalty on whoever stalled it, so that a forced release
+(`break_forced_release_honest_loses`) no longer costs the honest members.
+
+Rule. Every step a group's round waits on is an on-chain message with a deadline
+before `D` (worker commitment and reveal, leader proposal and openings). A message
+is owed only once the messages it depends on are on chain, so a leader is never
+blamed for a worker's missing reveal. A member of the round *kept* its obligations
+when every message it owed was included in time; otherwise it *stalled*. The round finalizes only when every member kept
+(the worst case of section 13: finalization needs every replica). When the
+round is released, each staller is slashed `π`; each keeper is paid `κ` out of
+the slashed amount; the rest goes to the treasury, never to a member of the group.
+
+Attribution is not proved; it is the hypothesis that a member who sends its
+messages in time has them included before `D` (chain liveness and no censorship
+over the round's window). Theorems below take a member's flag as given; the
+counterexample `break_missed_inclusion_slashed` shows what that hypothesis buys,
+and `honest_payoff_with_miss_iff` prices its failure. A group is a list of
+flags, `true` for a keeper; coalitions are lists of the flags they control. -/
+
+/-- Members of a round that stalled it. -/
+def stallers (L : List Bool) : Nat := L.count false
+
+/-- Members of a round that kept every obligation. -/
+def keepers (L : List Bool) : Nat := L.count true
+
+theorem keepers_add_stallers : ∀ L : List Bool, keepers L + stallers L = L.length
+  | [] => by simp [keepers, stallers]
+  | b :: L => by
+      have ih := keepers_add_stallers L
+      unfold keepers stallers at *
+      cases b <;> simp <;> omega
+
+/-- What the treasury keeps from a released round: slashed minus paid to keepers. -/
+def treasuryTake (κ π : Nat) (L : List Bool) : Int :=
+  ((stallers L * π : Nat) : Int) - ((keepers L * κ : Nat) : Int)
+
+/-- **The slashed amount pays every keeper.**  With `(n - 1)·κ ≤ π` for a round of
+`n` members, a released round (at least one staller) never pays out more than it
+slashes, whatever the number of stallers. -/
+theorem treasury_nonneg (κ π : Nat) (L : List Bool) (hπ : (L.length - 1) * κ ≤ π)
+    (hs : 0 < stallers L) : 0 ≤ treasuryTake κ π L := by
+  unfold treasuryTake
+  have hsum := keepers_add_stallers L
+  have hk : keepers L ≤ L.length - 1 := by omega
+  have h1 : keepers L * κ ≤ (L.length - 1) * κ := Nat.mul_le_mul_right κ hk
+  have h2 : π ≤ stallers L * π := Nat.le_mul_of_pos_left π hs
+  omega
+
+/-- A member's pay from the round: a keeper gets `R` if the round finalized and
+`κ` if it was released; a staller is slashed `π`. -/
+def memberPay (R κ π : Nat) (L : List Bool) (kept : Bool) : Int :=
+  if kept then (if stallers L = 0 then (R : Int) else (κ : Int)) else -(π : Int)
+
+/-- **Honest members never lose.**  A member that kept its obligations and whose
+true cost `c` is at most both `R` and `κ` ends every round, finalized or released,
+with a payoff of at least `0`, whatever the other members do. Contrast
+`break_forced_release_honest_loses`. -/
+theorem keeper_never_loses (R κ π c : Nat) (L : List Bool) (hR : c ≤ R) (hκ : c ≤ κ) :
+    (c : Int) ≤ memberPay R κ π L true := by
+  show (c : Int) ≤ (if stallers L = 0 then (R : Int) else (κ : Int))
+  split <;> omega
+
+/-- With `κ = R` a keeper is paid exactly as if the round had finalized: a release
+caused by someone else does not change an honest member's pay at all. -/
+theorem keeper_pay_release_invisible (R π : Nat) (L : List Bool) :
+    memberPay R R π L true = R := by
+  simp [memberPay]
+
+/-- Expected keeper pay times `10_000` when the round is released with probability
+`ρ` (bps). -/
+def honestPayoffPen (ρ R κ c : Nat) : Int :=
+  (((10000 - ρ) * R + ρ * κ : Nat) : Int) - ((10000 * c : Nat) : Int)
+
+/-- **Participation no longer depends on `ρ`.**  Under the penalty, honest work is
+never worse than staying out for any release probability, including a release the
+attacker forces (`ρ = 10000`); compare `honest_profitable_iff`, which needed
+`(1 - ρ)·R > c`. -/
+theorem honest_payoff_pen_nonneg (ρ R κ c : Nat) (hρ : ρ ≤ 10000) (hR : c ≤ R)
+    (hκ : c ≤ κ) : 0 ≤ honestPayoffPen ρ R κ c := by
+  unfold honestPayoffPen
+  have h1 := Nat.mul_le_mul_left (10000 - ρ) hR
+  have h2 := Nat.mul_le_mul_left ρ hκ
+  have h3 : (10000 - ρ) * c + ρ * c = 10000 * c := by
+    rw [← Nat.add_mul]; congr 1; omega
+  omega
+
+/-- ... and strictly profitable whenever `c < R` and releases are not certain. -/
+theorem honest_payoff_pen_pos (ρ R κ c : Nat) (hρ : ρ < 10000) (hR : c < R)
+    (hκ : c ≤ κ) : 0 < honestPayoffPen ρ R κ c := by
+  unfold honestPayoffPen
+  have h1 := Nat.mul_lt_mul_of_pos_left hR (by omega : 0 < 10000 - ρ)
+  have h2 := Nat.mul_le_mul_left ρ hκ
+  have h3 : (10000 - ρ) * c + ρ * c = 10000 * c := by
+    rw [← Nat.add_mul]; congr 1; omega
+  omega
+
+/-- **Stalling does not pay.**  A staller saves its cost and may gain `g` from the
+release outside the protocol (griefing a competitor, for instance); it loses `π`.
+If outside gains are bounded by `G < π` (an assumption: `G` is a parameter the
+protocol must pick), stalling is strictly worse than keeping. -/
+theorem stall_unprofitable (R c π g G : Nat) (hg : g ≤ G) (hπ : G < π) (hc : c ≤ R) :
+    (g : Int) - π < (R : Int) - c := by
+  omega
+
+/-- A coalition's payoff when it stalls the round: its keepers are paid `κ` and
+bear their cost, its stallers are slashed, and it gains `g` outside the protocol. -/
+def coalitionStall (κ π c g : Nat) (K : List Bool) : Int :=
+  ((keepers K * κ : Nat) : Int) - ((keepers K * c : Nat) : Int) -
+    ((stallers K * π : Nat) : Int) + g
+
+/-- The same coalition's payoff when every member keeps and the round finalizes. -/
+def coalitionFinal (R c : Nat) (K : List Bool) : Int :=
+  ((K.length * R : Nat) : Int) - ((K.length * c : Nat) : Int)
+
+/-- **No coalition profits from stalling, even by paying itself.**  A coalition
+holding several seats in one group cannot recover its penalty through the
+compensation paid to its own keeper seats, because `κ ≤ R`: whatever split of
+keepers and stallers it picks (at least one staller), it does strictly worse
+than letting the round finalize, as long as outside gains stay below `π`. -/
+theorem coalition_stall_loses (R κ π c g G : Nat) (K : List Bool) (hs : 0 < stallers K)
+    (hκ : κ ≤ R) (hc : c ≤ R) (hg : g ≤ G) (hπ : G < π) :
+    coalitionStall κ π c g K < coalitionFinal R c K := by
+  unfold coalitionStall coalitionFinal
+  have hsum := keepers_add_stallers K
+  have e1 : K.length * R = keepers K * R + stallers K * R := by
+    rw [← hsum, Nat.add_mul]
+  have e2 : K.length * c = keepers K * c + stallers K * c := by
+    rw [← hsum, Nat.add_mul]
+  have h1 : keepers K * κ ≤ keepers K * R := Nat.mul_le_mul_left _ hκ
+  have h2 : stallers K * c ≤ stallers K * R := Nat.mul_le_mul_left _ hc
+  have h3 : π ≤ stallers K * π := Nat.le_mul_of_pos_left π hs
+  omega
+
+/-- The penalty for a round of `n` members with keeper compensation `R` and outside
+gain bound `G`. -/
+def stallPenalty (n R G : Nat) : Nat := max (G + 1) ((n - 1) * R)
+
+/-- `stallPenalty` meets both requirements: it pays every keeper in full
+(`treasury_nonneg` with `κ = R`) and exceeds the outside-gain bound. -/
+theorem stallPenalty_works (R G : Nat) (L : List Bool) (hs : 0 < stallers L) :
+    0 ≤ treasuryTake R (stallPenalty L.length R G) L ∧ G < stallPenalty L.length R G := by
+  refine ⟨treasury_nonneg R _ L (Nat.le_max_right _ _) hs, ?_⟩
+  have := Nat.le_max_left (G + 1) ((L.length - 1) * R)
+  unfold stallPenalty; omega
+
+/-- The penalty is collectable only from a bond that covers it: the admission rule
+becomes `bond ≥ max(MinWorkerBond, bondThreshold …, stallPenalty …)`. -/
+def EligibleBondStall (bond R C π : Nat) : Prop := EligibleBond bond R C ∧ π ≤ bond
+
+theorem eligibleStall_exists (R C π : Nat) :
+    EligibleBondStall (max (max minWorkerBond
+      (bondThreshold auditProbabilityBps auditFailureSlashBps marginX100 R C)) π) R C π := by
+  refine ⟨⟨?_, ?_⟩, Nat.le_max_right _ _⟩
+  · exact Nat.le_trans (Nat.le_max_left _ _) (Nat.le_max_left _ _)
+  · exact Nat.le_trans (Nat.le_max_right _ _) (Nat.le_max_left _ _)
+
+/-- BREAK: attribution rests on inclusion. An honest member whose messages were
+not included before `D` (it went offline, or the chain censored it) is counted as
+a staller: it bears its cost and is slashed. -/
+theorem break_missed_inclusion_slashed (R κ π c : Nat) (L : List Bool) (hc : 0 < c) :
+    memberPay R κ π L false - c < 0 := by
+  unfold memberPay; simp; omega
+
+/-- Expected pay times `10_000` of an honest member whose messages miss inclusion
+with probability `q` (bps) and who is otherwise paid `w` (`R` or `κ`). -/
+def honestPayoffMiss (q w π c : Nat) : Int :=
+  (((10000 - q) * w : Nat) : Int) - ((q * π : Nat) : Int) - ((10000 * c : Nat) : Int)
+
+/-- **The price of a large penalty.**  An honest member that can miss inclusion
+participates profitably exactly when `(1 - q)·w > c + q·π`: raising `π` to deter
+stalling raises the bar for members with unreliable links, so `q` must stay small
+(an assumption on honest liveness, not a theorem). -/
+theorem honest_payoff_with_miss_iff (q w π c : Nat) :
+    0 < honestPayoffMiss q w π c ↔ 10000 * c + q * π < (10000 - q) * w := by
+  unfold honestPayoffMiss
+  omega
+
 end FlchainFormal.MoE
 
 section Axioms
@@ -1667,4 +1859,16 @@ open FlchainFormal.MoE
 #print axioms crankBatches_preserves_finalized
 #print axioms expected_landed_no_release
 #print axioms all_land_unchanged_by_release
+#print axioms keepers_add_stallers
+#print axioms treasury_nonneg
+#print axioms keeper_never_loses
+#print axioms keeper_pay_release_invisible
+#print axioms honest_payoff_pen_nonneg
+#print axioms honest_payoff_pen_pos
+#print axioms stall_unprofitable
+#print axioms coalition_stall_loses
+#print axioms stallPenalty_works
+#print axioms eligibleStall_exists
+#print axioms break_missed_inclusion_slashed
+#print axioms honest_payoff_with_miss_iff
 end Axioms

@@ -16,8 +16,11 @@ Version tags use the `vX.Y.Z` format.
   a per-group bond threshold (with when a worker pool can serve a group and
   how forced release affects honest pay), and an epoch deadline release for
   the barrier (multi-epoch carry, batched crank, which reading of invariant 3
-  it keeps). Replicated groups are covered under order-independent
-  aggregation. Proof-only; no runtime, protocol or client change.
+  it keeps), and a stall penalty for released rounds (ADR 0090: honest
+  members never lose, stalling and self-paying coalitions lose, attribution
+  stated as an inclusion hypothesis). Replicated groups are covered under
+  order-independent aggregation. Proof-only; no runtime, protocol or client
+  change.
 
 ## [v0.5.0] - 2026-12-12
 
