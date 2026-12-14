@@ -13,11 +13,16 @@ Version tags use the `vX.Y.Z` format.
   detection bounds, deterrence under the unchanged collateral rule when true
   cost is at most 9/16 of the margin times declared cost, that honest
   floating-point results always pass the tolerance check, Merkle opening
-  binding under an injective node hash, and the traffic arithmetic for the
-  trillion-parameter reference configuration (about 5.6 TB per epoch expected,
-  under 38 TB at the expected audit count with worst-case site sizes, under
-  152 TB if every commitment were audited, versus over 300 TB for full step
-  re-execution at the expected audit count).
+  binding under an injective node hash (including whole optimizer-state
+  trajectories kept in a separate two-level tree), a two-sided tolerance for
+  checks against committed softmax statistics, and the traffic arithmetic for
+  the trillion-parameter reference configuration. For the recommended layout
+  (state trajectory tree plus committed softmax statistics): under 2.4 TB per
+  epoch expected, under 29 TB at the expected audit count with worst-case site
+  sizes, under 114 TB if every commitment were audited, versus over 300 TB for
+  full step re-execution at the expected audit count. Committing full
+  attention probabilities would cut expected traffic to under 0.4 TB but more
+  than doubles the bytes a worker hashes per step.
 
 ## [v0.5.0] - 2026-12-12
 

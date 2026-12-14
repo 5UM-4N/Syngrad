@@ -6,10 +6,11 @@ import FlchainFormal.Collateral
 Companion to the audit design document ("逐元素抽查训练轨迹").  Today's PoTT audit re-executes
 whole training steps, so the bytes a committee downloads grow with the group's parameter count
 (over 300 TB per epoch at 1T).  The replacement: the worker commits a Merkle root over every
-tensor of every step (activations, backward tensors, weight-gradient partials, optimizer
-outputs); the audit draws one step and many single-element sites in it, plus a few
-coordinate trajectories across all steps; the verifier recomputes each opened element on a CPU
-with a proven floating-point tolerance, and any failing site is a self-contained fraud proof.
+tensor of every step (activations, backward tensors, weight-gradient partials, link tensors)
+and one tree over the optimizer-state trajectories of the whole run; the audit draws one step
+and many single-element sites in it, plus a few coordinate trajectories across all steps; the
+verifier recomputes each opened element on a CPU with a proven floating-point tolerance, and
+any failing site is a self-contained fraud proof.
 
 Everything below is proved in core Lean 4 (no Mathlib, no `sorry`, no new axiom).
 
@@ -26,10 +27,19 @@ Everything below is proved in core Lean 4 (no Mathlib, no `sorry`, no new axiom)
 4. Binding (`climb_binding`, `proof_verifies`, `opening_is_committed`): with an injective node
    hash (the symbolic stand-in for collision resistance) an opening that verifies is the
    committed value.
-5. Communication (`old_epoch_over_300TB`, `new_epoch_expected_under_5_6TB`,
-   `new_epoch_worst_sites_under_38TB`, `new_epoch_all_audited_under_152TB`): arithmetic on the
-   reference configuration. The first three use the expected audit count (25% of
-   commitments); only the last bounds traffic over the audit draw as well.
+5. State trajectory tree (`nested_binding`, `root_inj`, `trajectory_is_committed`): the
+   optimizer state lives in one two-level tree per local run, and an opened block trajectory
+   of the committed shape whose root verifies is the committed trajectory.
+6. Committed softmax statistics (`two_sided`, `perturbed_sum`, `weighted_honest_passes`,
+   `row_sum_pass`): when both the worker and the verifier compute weights with library error,
+   an honest value still passes a tolerance the verifier can compute from its own numbers.
+7. Communication (`honest_cover`, `old_epoch_over_300TB`, `epoch_expected_bounds`,
+   `epoch_worst_sites_bounds`, `epoch_all_audited_bounds`, `withStats_compare`,
+   `hashing_compare`): arithmetic on the reference configuration for four layouts.  At the
+   expected audit count the recommended layout (state tree plus softmax statistics) moves
+   under 2.4 TB per epoch versus over 300 TB today; every commitment audited with worst-case
+   sites, under 114 TB.  Committing attention probabilities cuts traffic to under 0.4 TB but
+   more than doubles the bytes a worker hashes per step.
 
 What is *assumed* rather than proved is listed in the design document: the savings model,
 unpredictable audit randomness, collision resistance, at least 4 honest members of 7, the
@@ -608,84 +618,253 @@ theorem opening_is_committed (node : α → α → α)
 
 end Merkle
 
-/-! ## 6. Communication at trillion scale (arithmetic only)
+/-! ## 6. State trajectory tree (refinement 1)
 
-Reference configuration (from the proof report and the design doc; inputs, not theorems):
-`1T` parameters as `4995` expert groups of about `200M` (`N_g = 201 277 440`), each group
-trained by `5` replicas per epoch, audit probability `25 %`, committee of `7` with at least
-`4` honest members.  The per-site sizes come from the trace layout in the audit document
-(`M = 1014` trace tensors per step, `72` trained weight tensors, `k ≤ 500` local steps). -/
+The original layout put θ, m, v and g for every step into each step's trace tree, so a
+coordinate-trajectory site needed `4 × 500` separate openings with their own paths.  The
+refinement keeps the optimizer state only in one tree `TR` per local run: an outer tree over
+16-coordinate blocks whose leaves are the roots of inner trees over the `k` steps.  A
+trajectory site opens one whole inner tree (`128 000` bytes) plus one outer path.  The trace
+trees of the steps keep two link tensors (`wlink`: the bf16 weight copy, `glink`: the summed
+weight gradient); a link site compares a trace value with the matching `TR` entry, exactly.
+
+`nested_binding` shows a two-level opening is bound to the committed value; `root_inj` and
+`trajectory_is_committed` show that a whole opened inner tree of the committed shape whose
+root verifies against the outer root is the committed inner tree, so every step of the
+trajectory is the committed one. -/
+
+section StateTree
+variable {α : Type}
+
+theorem nested_binding (node : α → α → α)
+    (hinj : ∀ a b c d, node a b = node c d → a = c ∧ b = d) {x y : α}
+    (p p' q q' : List (Bool × α)) (hp : p.map Prod.fst = p'.map Prod.fst)
+    (hq : q.map Prod.fst = q'.map Prod.fst)
+    (h : climb node (climb node x p) q = climb node (climb node y p') q') : x = y :=
+  climb_binding node hinj p p' hp (climb_binding node hinj q q' hq h)
+
+def MTree.sameShape : MTree α → MTree α → Prop
+  | .leaf _, .leaf _ => True
+  | .node l r, .node l' r' => MTree.sameShape l l' ∧ MTree.sameShape r r'
+  | _, _ => False
+
+theorem MTree.root_inj (node : α → α → α)
+    (hinj : ∀ a b c d, node a b = node c d → a = c ∧ b = d) :
+    ∀ t u : MTree α, MTree.sameShape t u → t.root node = u.root node → t = u
+  | .leaf a, .leaf b, _, h => by simp only [MTree.root] at h; rw [h]
+  | .node l r, .node l' r', hs, h => by
+      simp only [MTree.sameShape] at hs
+      simp only [MTree.root] at h
+      have hh := hinj _ _ _ _ h
+      rw [MTree.root_inj node hinj l l' hs.1 hh.1, MTree.root_inj node hinj r r' hs.2 hh.2]
+  | .leaf _, .node _ _, hs, _ => by simp [MTree.sameShape] at hs
+  | .node _ _, .leaf _, hs, _ => by simp [MTree.sameShape] at hs
+
+theorem trajectory_is_committed (node : α → α → α)
+    (hinj : ∀ a b c d, node a b = node c d → a = c ∧ b = d)
+    {big t u : MTree α} {ds : List Bool}
+    (hblk : big.get ds = some (t.root node)) (hs : MTree.sameShape u t)
+    {q : List (Bool × α)} (hq : q.map Prod.fst = ds)
+    (hv : climb node (u.root node) q = big.root node) : u = t :=
+  MTree.root_inj node hinj u t hs (opening_is_committed node hinj hblk hq hv)
+
+end StateTree
+
+/-! ## 7. Two-sided tolerances for checks against committed intermediates (refinement 2)
+
+With the softmax statistics (`lse`, `D`) committed per token and head, an attention output
+element is a sum of `n` terms `p_j v_j` whose weights `p_j = exp(s_j - lse)` the verifier
+recomputes with its own library (relative error `η`), so both the worker's value and the
+verifier's reference carry error.  `weighted_honest_passes` bounds the gap between the honest
+worker's value `a` and the verifier's sum, in terms of what the verifier can compute
+(`Σ|t'|`): the verifier accepts when `(1-η)·|a - Σt'| ≤ (η_w + η)·Σ|t'|`.  `row_sum_pass`
+covers the check that recomputed probabilities of one row sum to 1. -/
+
+theorem rabs_sub_comm (a b : Rat) : rabs (a - b) = rabs (b - a) := by
+  unfold rabs; split <;> split <;> grind
+
+theorem two_sided {a b x e₁ e₂ : Rat} (h₁ : rabs (a - x) ≤ e₁) (h₂ : rabs (b - x) ≤ e₂) :
+    rabs (a - b) ≤ e₁ + e₂ := by
+  have t := rabs_add_le (a - x) (x - b)
+  rw [rabs_sub_comm x b] at t
+  have e : a - x + (x - b) = a - b := by grind
+  rw [e] at t
+  grind
+
+theorem perturbed_sum {η : Rat} : ∀ L : List (Rat × Rat),
+    (∀ p ∈ L, rabs (p.2 - p.1) ≤ η * rabs p.1) →
+    rabs (lsum (L.map Prod.snd) - lsum (L.map Prod.fst)) ≤
+      η * lsum (L.map (fun p => rabs p.1))
+  | [], _ => by simp only [List.map, lsum]; unfold rabs; split <;> grind
+  | p :: L, h => by
+      have h1 := h p (by simp)
+      have h2 := perturbed_sum L (fun q hq => h q (by simp [hq]))
+      simp only [List.map, lsum]
+      have t := rabs_add_le (p.2 - p.1) (lsum (L.map Prod.snd) - lsum (L.map Prod.fst))
+      have e : p.2 - p.1 + (lsum (L.map Prod.snd) - lsum (L.map Prod.fst)) =
+          p.2 + lsum (L.map Prod.snd) - (p.1 + lsum (L.map Prod.fst)) := by grind
+      rw [e] at t
+      grind
+
+theorem rel_lower {t t' η : Rat} (h : rabs (t' - t) ≤ η * rabs t) :
+    (1 - η) * rabs t ≤ rabs t' := by
+  have a := rabs_add_le t' (t - t')
+  rw [rabs_sub_comm t t'] at a
+  have e : t' + (t - t') = t := by grind
+  rw [e] at a
+  grind
+
+theorem rel_lower_sum {η : Rat} : ∀ L : List (Rat × Rat),
+    (∀ p ∈ L, rabs (p.2 - p.1) ≤ η * rabs p.1) →
+    (1 - η) * lsum (L.map (fun p => rabs p.1)) ≤ lsum (L.map (fun p => rabs p.2))
+  | [], _ => by simp [lsum]
+  | p :: L, h => by
+      have h1 := rel_lower (h p (by simp))
+      have h2 := rel_lower_sum L (fun q hq => h q (by simp [hq]))
+      simp only [List.map, lsum]
+      grind
+
+theorem weighted_honest_passes {a ηw η : Rat} (L : List (Rat × Rat))
+    (hw : 0 ≤ ηw) (hη0 : 0 ≤ η) (hη1 : η ≤ 1)
+    (hL : ∀ p ∈ L, rabs (p.2 - p.1) ≤ η * rabs p.1)
+    (ha : rabs (a - lsum (L.map Prod.fst)) ≤ ηw * lsum (L.map (fun p => rabs p.1))) :
+    (1 - η) * rabs (a - lsum (L.map Prod.snd)) ≤
+      (ηw + η) * lsum (L.map (fun p => rabs p.2)) := by
+  have h1 := perturbed_sum L hL
+  have h2 := two_sided ha h1
+  have h3 := rel_lower_sum L hL
+  have e1 := Rat.mul_le_mul_of_nonneg_left h2 (by grind : (0:Rat) ≤ 1 - η)
+  have e2 := Rat.mul_le_mul_of_nonneg_left h3 (by grind : (0:Rat) ≤ ηw + η)
+  grind
+
+theorem lsum_rabs_of_nonneg : ∀ L : List (Rat × Rat), (∀ p ∈ L, 0 ≤ p.1) →
+    lsum (L.map (fun p => rabs p.1)) = lsum (L.map Prod.fst)
+  | [], _ => by simp [lsum]
+  | p :: L, h => by
+      have h1 := h p (by simp)
+      have h2 := lsum_rabs_of_nonneg L (fun q hq => h q (by simp [hq]))
+      have e : rabs p.1 = p.1 := by unfold rabs; simp [h1]
+      simp only [List.map, lsum]
+      rw [e, h2]
+
+theorem row_sum_pass {η : Rat} (L : List (Rat × Rat)) (hpos : ∀ p ∈ L, 0 ≤ p.1)
+    (hsum : lsum (L.map Prod.fst) = 1) (hL : ∀ p ∈ L, rabs (p.2 - p.1) ≤ η * rabs p.1) :
+    rabs (lsum (L.map Prod.snd) - 1) ≤ η := by
+  have h := perturbed_sum L hL
+  rw [lsum_rabs_of_nonneg L hpos, hsum] at h
+  grind
+
+/-! ## 8. Communication at trillion scale (arithmetic only)
+
+Reference configuration (inputs, not theorems): `1T` parameters as `4995` expert groups of
+about `200M` (`N_g = 201 277 440`), `5` replicas per group per epoch, audit probability
+`25 %`, committee of `7` with at least `4` honest members, `72` trained weight tensors,
+`k ≤ 500` local steps.  Each `Variant` lists, from the tensor inventory in the design
+document: the number `M` of sampled trace tensors per step, the sum and maximum over those
+tensors of the bytes of one opened site (values plus Merkle paths), the bytes of one
+coordinate-trajectory site, and the bytes a worker hashes per step.
+
+* `original`: the first layout, corrected to include the transposed copies (with link
+  tensors) that column reads need, so `M = 1230` (the first count, `1014`, left them out).
+* `stateTree`: refinement 1 (§6).
+* `withStats`: refinement 1 plus committed softmax statistics.
+* `withProbs`: refinement 1 plus committed attention probabilities and their gradients. -/
+
+structure Variant where
+  tensors : Nat
+  siteSum : Nat
+  siteMax : Nat
+  coordSite : Nat
+  hashed : Nat
 
 def groups : Nat := 4995
 def replicas : Nat := 5
 def auditBps : Nat := 2500
 def groupParams : Nat := 201277440
-def traceTensors : Nat := 1014
 def weightTensors : Nat := 72
-/-- Sum over the `M` trace tensors of the bytes of one opened site (values plus Merkle paths). -/
-def siteBytesSum : Nat := 134940900
-def siteBytesMax : Nat := 1586592
-/-- One coordinate-trajectory site: 16 coordinates × (θ, m, v, g) × 4 bytes plus four Merkle
-paths of depth 24, for each of `k = 500` steps. -/
-def coordSiteBytes : Nat := 500 * (16 * 4 * 4 + 4 * 32 * 24)
 
-/-- Trace sites `s_w = 2M`, coordinate sites `s_c = 2·M_w`, each split over the committee
-so that the (at least four) honest members together draw at least `s_w` and `s_c`. -/
-def traceSitesPerMember : Nat := (2 * traceTensors + 3) / 4
+def original : Variant := ⟨1230, 135118884, 1586592, 500 * (16 * 4 * 4 + 4 * 32 * 24),
+  275297632256⟩
+/-- Trajectory site: the whole inner tree (`500` leaves of 16 coordinates × 4 values × 4 bytes),
+one outer path of depth 24, and the check of θ₀ against the global model. -/
+def stateTree : Variant := ⟨1158, 134508180, 1586592, 500 * 256 + 32 * 24 + 832, 277310406656⟩
+def withStats : Variant := ⟨1206, 96818868, 1071808, 129600, 277511733248⟩
+def withProbs : Variant := ⟨1302, 8479900, 203456, 129600, 586900373504⟩
+
+/-- Trace sites `s_w = 2M` and trajectory sites `s_c = 2·M_w`, split over the committee so
+that the (at least four) honest members together draw at least `s_w` and `s_c`. -/
+def Variant.traceSites (v : Variant) : Nat := (2 * v.tensors + 3) / 4
 def coordSitesPerMember : Nat := (2 * weightTensors + 3) / 4
 
-/-- Expected bytes one committee member downloads per audit (uniform tensor, so the expected
-site size is the average `siteBytesSum / M`). -/
-def memberBytesExpected : Nat :=
-  traceSitesPerMember * siteBytesSum / traceTensors + coordSitesPerMember * coordSiteBytes
+/-- Expected bytes per member per audit, times `M` (a uniform tensor, so the expected trace
+site is `siteSum / M`). -/
+def Variant.memberExpTimesM (v : Variant) : Nat :=
+  v.traceSites * v.siteSum + coordSitesPerMember * v.coordSite * v.tensors
+/-- Bytes per member per audit when every trace site is the largest kind. -/
+def Variant.memberWorst (v : Variant) : Nat :=
+  v.traceSites * v.siteMax + coordSitesPerMember * v.coordSite
+/-- Per epoch, whole committee, at the expected audit count, times `10000 · M`. -/
+def Variant.epochExpScaled (v : Variant) : Nat :=
+  groups * replicas * auditBps * (7 * v.memberExpTimesM)
+/-- Per epoch at the expected audit count with worst-case sites, times `10000`. -/
+def Variant.epochWorstSitesScaled (v : Variant) : Nat :=
+  groups * replicas * auditBps * (7 * v.memberWorst)
+/-- Per epoch if every commitment were audited, worst-case sites (no scaling). -/
+def Variant.epochAllAudited (v : Variant) : Nat := groups * replicas * (7 * v.memberWorst)
 
-/-- Worst case: every trace site is the largest kind. -/
-def memberBytesWorst : Nat :=
-  traceSitesPerMember * siteBytesMax + coordSitesPerMember * coordSiteBytes
+/-- Today's re-execution audit at the expected audit count, times `10000`:
+`36` bytes per group parameter per member. -/
+def epochOldScaled : Nat := groups * replicas * auditBps * (7 * (36 * groupParams))
 
-/-- Per epoch, whole committee, at the *expected* audit count (`auditBps / 10000` of all
-commitments). This is not a bound over the audit count: see `epochBytesAllAudited`. -/
-def epochBytes (perMember : Nat) : Nat := groups * replicas * auditBps * (7 * perMember) / 10000
-
-/-- Per epoch, whole committee, if every commitment were audited (the largest possible
-audit count). -/
-def epochBytesAllAudited (perMember : Nat) : Nat := groups * replicas * (7 * perMember)
-
-/-- Today's re-execution audit: `36` bytes per group parameter per member. -/
-def epochBytesOld : Nat := epochBytes (36 * groupParams)
-
-theorem trace_sites_per_member : traceSitesPerMember = 507 := by decide
-theorem coord_sites_per_member : coordSitesPerMember = 36 := by decide
-/-- The honest members (at least 4) together draw at least `s_w = 2M` and `s_c = 2·M_w`. -/
-theorem honest_cover : 2 * traceTensors ≤ 4 * traceSitesPerMember ∧
+/-- The honest members (at least 4) together draw at least `2M` trace sites and `2·M_w`
+trajectory sites in every variant, which is what `beta_two_rounds` and `sampled_audit_deters`
+need; so the detection and deterrence results of §2–§3 hold unchanged for each variant. -/
+theorem honest_cover :
+    2 * original.tensors ≤ 4 * original.traceSites ∧
+    2 * stateTree.tensors ≤ 4 * stateTree.traceSites ∧
+    2 * withStats.tensors ≤ 4 * withStats.traceSites ∧
+    2 * withProbs.tensors ≤ 4 * withProbs.traceSites ∧
     2 * weightTensors ≤ 4 * coordSitesPerMember := by decide
 
-theorem member_expected_value : memberBytesExpected = 127374450 := by decide
-theorem member_worst_value : memberBytesWorst = 864306144 := by decide
-
 /-- **Old scheme: above 300 TB per epoch.** -/
-theorem old_epoch_over_300TB : 300 * 10 ^ 12 < epochBytesOld := by decide
+theorem old_epoch_over_300TB : 300 * 10 ^ 12 * 10000 < epochOldScaled := by decide
 
-/-- **New scheme, expected: under 5.6 TB per epoch** (under 1/56 of the old). -/
-theorem new_epoch_expected_under_5_6TB : epochBytes memberBytesExpected < 56 * 10 ^ 11 := by
-  decide
+/-- **Expected per epoch**: under 5.6 TB (original layout), 3.2 TB (state tree), 2.4 TB
+(state tree + softmax statistics), 0.4 TB (state tree + attention probabilities). -/
+theorem epoch_expected_bounds :
+    original.epochExpScaled < 56 * 10 ^ 11 * 10000 * original.tensors ∧
+    stateTree.epochExpScaled < 32 * 10 ^ 11 * 10000 * stateTree.tensors ∧
+    withStats.epochExpScaled < 24 * 10 ^ 11 * 10000 * withStats.tensors ∧
+    withProbs.epochExpScaled < 4 * 10 ^ 11 * 10000 * withProbs.tensors := by decide
 
-/-- **New scheme, expected audit count with worst-case site sizes: under 38 TB per epoch.**
-This fixes the audit count at its expectation; it is not a worst case over the audit draw. -/
-theorem new_epoch_worst_sites_under_38TB : epochBytes memberBytesWorst < 38 * 10 ^ 12 := by
-  decide
+/-- **Expected audit count, worst-case sites**: under 46, 41, 29 and 6 TB per epoch.  The
+audit count is fixed at its expectation; see `epoch_all_audited_bounds`. -/
+theorem epoch_worst_sites_bounds :
+    original.epochWorstSitesScaled < 46 * 10 ^ 12 * 10000 ∧
+    stateTree.epochWorstSitesScaled < 41 * 10 ^ 12 * 10000 ∧
+    withStats.epochWorstSitesScaled < 29 * 10 ^ 12 * 10000 ∧
+    withProbs.epochWorstSitesScaled < 6 * 10 ^ 12 * 10000 := by decide
 
-/-- **New scheme, every commitment audited, worst-case site sizes: under 152 TB per epoch.**
-This is the bound over both the audit draw and the site draw. -/
-theorem new_epoch_all_audited_under_152TB :
-    epochBytesAllAudited memberBytesWorst < 152 * 10 ^ 12 := by decide
+/-- **Every commitment audited, worst-case sites**: under 182, 162, 114 and 24 TB per epoch.
+This bounds both the audit draw and the site draw. -/
+theorem epoch_all_audited_bounds :
+    original.epochAllAudited < 182 * 10 ^ 12 ∧
+    stateTree.epochAllAudited < 162 * 10 ^ 12 ∧
+    withStats.epochAllAudited < 114 * 10 ^ 12 ∧
+    withProbs.epochAllAudited < 24 * 10 ^ 12 := by decide
 
-theorem expected_ratio : 56 * epochBytes memberBytesExpected < epochBytesOld := by decide
+/-- The recommended variant (state tree + softmax statistics) moves under 1/130 of today's
+bytes, and under half of the original layout's. -/
+theorem withStats_compare :
+    130 * withStats.epochExpScaled < epochOldScaled * withStats.tensors ∧
+    2 * withStats.epochExpScaled * original.tensors <
+      original.epochExpScaled * withStats.tensors := by decide
 
-/-- Per member per audit: about 127 MB expected, under 0.9 GB worst case, versus about
-7.2 GB today. -/
-theorem member_bytes_compare : memberBytesExpected < 128 * 10 ^ 6 ∧
-    memberBytesWorst < 9 * 10 ^ 8 ∧ 72 * 10 ^ 8 < 36 * groupParams := by decide
+/-- Worker cost: the recommended variant hashes under 1 % more per step than the original
+layout; committing attention probabilities more than doubles it. -/
+theorem hashing_compare :
+    100 * withStats.hashed < 101 * original.hashed ∧
+    2 * original.hashed < withProbs.hashed := by decide
 
 #print axioms step_miss
 #print axioms beta_two_rounds
@@ -696,9 +875,15 @@ theorem member_bytes_compare : memberBytesExpected < 128 * 10 ^ 6 ∧
 #print axioms honest_passes
 #print axioms nonlinear_honest_passes
 #print axioms opening_is_committed
+#print axioms trajectory_is_committed
+#print axioms weighted_honest_passes
+#print axioms row_sum_pass
+#print axioms honest_cover
 #print axioms old_epoch_over_300TB
-#print axioms new_epoch_expected_under_5_6TB
-#print axioms new_epoch_worst_sites_under_38TB
-#print axioms new_epoch_all_audited_under_152TB
+#print axioms epoch_expected_bounds
+#print axioms epoch_worst_sites_bounds
+#print axioms epoch_all_audited_bounds
+#print axioms withStats_compare
+#print axioms hashing_compare
 
 end FlchainFormal.AuditScale
