@@ -17,10 +17,16 @@ Everything below is proved in core Lean 4 (no Mathlib, no `sorry`, no new axiom)
 1. Sampling (`step_miss`, `avg_detect`, `beta_two_rounds`, `total_detect`): with `2M` sites in
    one uniformly drawn step and `2·M_w` trajectory sites, a deviation of capped wrong-mass
    `X` (trace) and `Φ` (trajectories) is caught with probability at least
-   `3/4 · β · min(1, X+Φ)`, `β ≥ 3/4`, i.e. at least `9/16 · min(1, X+Φ)`.
-2. Economics (`deviation_never_pays`, `margin_bridge`, `sampled_audit_deters`): under the
-   savings assumption `saving ≤ c · min(1, X+Φ)`, the unchanged on-chain collateral makes any
-   deviation unprofitable whenever the true cost is at most `9/16 · λ` times the declared cost.
+   `3/4 · β · min(1, X+Φ)`, `β ≥ 3/4`, i.e. at least `9/16 · min(1, X+Φ)`.  §9 builds the
+   sampling as a finite probability space and derives this bound from it
+   (`audit_catch_prob`), so it is no longer a modelling assumption.
+2. Economics (`deviation_never_pays`, `margin_bridge`, `sampled_audit_deters`): if the saving
+   is at most `c · min(1, X+Φ)`, the unchanged on-chain collateral makes any deviation
+   unprofitable whenever the true cost is at most `9/16 · λ` times the declared cost.  §10
+   derives that savings bound from an explicit per-element cost model (`run_saving`), and
+   `sampled_audit_deters_model` states deterrence with both former assumptions replaced by
+   the models' premises.  `cost_premise_needed` is a concrete case where one premise (no
+   tensor dominates its step) fails and deviating pays.
 3. Honest workers pass (`rounded_error`, `order_independent`, `honest_passes`,
    `nonlinear_honest_passes`): in the standard model of IEEE-754 rounding without underflow,
    any summation order stays within the verifier's tolerance.  With underflow (gradual or
@@ -42,12 +48,23 @@ Everything below is proved in core Lean 4 (no Mathlib, no `sorry`, no new axiom)
    expected audit count the recommended layout (state tree plus softmax statistics) moves
    under 2.4 TB per epoch versus over 300 TB today; every commitment audited with worst-case
    sites, under 114 TB.  Committing attention probabilities cuts traffic to under 0.4 TB but
-   more than doubles the bytes a worker hashes per step.
+   more than doubles the bytes a worker hashes per step.  `epoch_brackets` and
+   `old_and_ratio_brackets` pin each figure the design document quotes from both sides
+   (2.31–2.33 TB, 28.4–28.5 TB, 113–114 TB, 316–317 TB, ratio 136–137).  Lean checks the
+   arithmetic only: the tensor inventory constants (`Variant`) come from the estimate script.
+8. Inside the tolerance (`accepted_near_honest`, `shift_by_tolerance_passes`, `drift_bound`,
+   `driftBound_one`, `drift_attained`): an accepted value can sit up to `τ + τ_h` (≤ `2τ`)
+   from honest work, and the full shift `τ` always passes; through a local run of `k` steps
+   with non-expanding updates the shift adds up to at most `d_0 + k·τ`, and that is reached.
+   Sampling does not deter this; it is a bound, not a detection result.
 
-What is *assumed* rather than proved is listed in the design document: the savings model,
-unpredictable audit randomness, collision resistance, at least 4 honest members of 7, the
-accuracy `ν` of non-linear library functions, and that a worker can re-run its own step
-deterministically to answer an audit.
+What is *assumed* rather than proved, each as an explicit premise or listed in the design
+document: the cost-model premises of §10 (a value inside the tolerance costs as much as a
+proper one; no tensor's size times its most expensive element exceeds its step's cost; every
+step has the same cost bound), the audit randomness being unknown when the worker commits
+(the deviation is fixed before the draw), collision resistance, at least 4 honest members
+of 7, the accuracy `ν` of non-linear library functions, and that a worker can re-run its
+own step deterministically to answer an audit.
 -/
 
 namespace FlchainFormal.AuditScale
@@ -1033,6 +1050,847 @@ theorem hashing_compare :
     100 * withStats.hashed < 101 * original.hashed ∧
     2 * original.hashed < withProbs.hashed := by decide
 
+
+/-- **Two-sided brackets for the figures quoted in the design document.**  Every number the
+document gives is pinned to its first quoted digits: expected bytes per epoch 5.5–5.6,
+3.1–3.2, 2.31–2.33 and 0.38–0.39 TB; worst-case sites 45–46, 40–41, 28.4–28.5 and 5.9–6.0 TB;
+every commitment audited 181–182, 161–162, 113–114 and 23–24 TB. -/
+theorem epoch_brackets :
+    55 * 10 ^ 11 * 10000 * original.tensors < original.epochExpScaled ∧
+    31 * 10 ^ 11 * 10000 * stateTree.tensors < stateTree.epochExpScaled ∧
+    231 * 10 ^ 10 * 10000 * withStats.tensors < withStats.epochExpScaled ∧
+    withStats.epochExpScaled < 233 * 10 ^ 10 * 10000 * withStats.tensors ∧
+    38 * 10 ^ 10 * 10000 * withProbs.tensors < withProbs.epochExpScaled ∧
+    withProbs.epochExpScaled < 39 * 10 ^ 10 * 10000 * withProbs.tensors ∧
+    45 * 10 ^ 12 * 10000 < original.epochWorstSitesScaled ∧
+    40 * 10 ^ 12 * 10000 < stateTree.epochWorstSitesScaled ∧
+    284 * 10 ^ 11 * 10000 < withStats.epochWorstSitesScaled ∧
+    withStats.epochWorstSitesScaled < 285 * 10 ^ 11 * 10000 ∧
+    59 * 10 ^ 11 * 10000 < withProbs.epochWorstSitesScaled ∧
+    181 * 10 ^ 12 < original.epochAllAudited ∧
+    161 * 10 ^ 12 < stateTree.epochAllAudited ∧
+    113 * 10 ^ 12 < withStats.epochAllAudited ∧
+    23 * 10 ^ 12 < withProbs.epochAllAudited := by decide
+
+/-- **Today's audit: between 316 and 317 TB per epoch** (7.24–7.25 GB per member per
+audit), and the recommended layout moves between 1/137 and 1/136 of it at the expected audit
+count. -/
+theorem old_and_ratio_brackets :
+    316 * 10 ^ 12 * 10000 < epochOldScaled ∧ epochOldScaled < 317 * 10 ^ 12 * 10000 ∧
+    724 * 10 ^ 7 < 36 * groupParams ∧ 36 * groupParams < 725 * 10 ^ 7 ∧
+    136 * withStats.epochExpScaled < epochOldScaled * withStats.tensors ∧
+    epochOldScaled * withStats.tensors < 137 * withStats.epochExpScaled := by decide
+
+/-! ## 9. The sampling model behind §2
+
+§2 bounds the catch probability with `step_miss`, `avg_detect` and `total_detect`, each of
+which takes a probability statement as a premise.  This section builds the probability space
+itself and derives the catch probability from it, so the bound `9/16 · min(1, X+Φ)` no longer
+rests on an unformalized probability model.
+
+A finite probability space is a list of (weight, outcome) pairs.  The audit draws one step
+uniformly; in that step each honest trace site is a uniform tensor, then a uniform element of
+that tensor; trajectory sites are a uniform weight tensor, then a uniform coordinate; all
+draws are independent.  The worker's deviation is a fixed set of wrong elements (flag `true`)
+chosen before the draw: this is how "unpredictable audit randomness" enters the model.  `t`
+and `tc` count the trace and trajectory sites drawn by honest members only; a site drawn by a
+dishonest member is simply ignored, which can only lower the catch probability.
+-/
+
+/-- A finite weighted sample space. -/
+abbrev Space (α : Type) := List (Rat × α)
+
+/-- Probability (total weight) of an event. -/
+def prob {α : Type} (d : Space α) (E : α → Bool) : Rat :=
+  lsum (d.map fun p => if E p.2 then p.1 else 0)
+
+/-- Draw from `d`, then from `f` of the outcome. -/
+def sbind {α β : Type} (d : Space α) (f : α → Space β) : Space β :=
+  d.flatMap fun p => (f p.2).map fun q => (p.1 * q.1, q.2)
+
+/-- `s` independent draws from `d`. -/
+def draws {α : Type} (d : Space α) : Nat → Space (List α)
+  | 0 => [(1, [])]
+  | s + 1 => sbind d fun a => (draws d s).map fun q => (q.1, a :: q.2)
+
+/-- Two independent draws. -/
+def pair {α β : Type} (d : Space α) (e : Space β) : Space (α × β) :=
+  sbind d fun a => e.map fun q => (q.1, (a, q.2))
+
+/-- Rational length and count. -/
+def rlen {α : Type} : List α → Rat
+  | [] => 0
+  | _ :: xs => 1 + rlen xs
+
+def rcount {α : Type} (E : α → Bool) : List α → Rat
+  | [] => 0
+  | x :: xs => (if E x then 1 else 0) + rcount E xs
+
+/-- Uniform distribution on a list. -/
+def unif {α : Type} (xs : List α) : Space α := xs.map fun x => (1 / rlen xs, x)
+
+section
+variable {α β : Type}
+
+theorem prob_nil (E : α → Bool) : prob ([] : Space α) E = 0 := rfl
+
+theorem prob_cons (p : Rat × α) (d : Space α) (E : α → Bool) :
+    prob (p :: d) E = (if E p.2 then p.1 else 0) + prob d E := rfl
+
+theorem prob_append (d e : Space α) (E : α → Bool) :
+    prob (d ++ e) E = prob d E + prob e E := by
+  unfold prob; rw [List.map_append, lsum_append]
+
+theorem prob_scale (w : Rat) (d : Space α) (E : α → Bool) :
+    prob (d.map fun q => (w * q.1, q.2)) E = w * prob d E := by
+  induction d with
+  | nil => simp [prob, lsum]
+  | cons q d ih =>
+    rw [List.map_cons, prob_cons, prob_cons, ih]
+    split <;> grind
+
+theorem prob_map_snd {γ : Type} (d : Space α) (g : α → γ) (E : γ → Bool) :
+    prob (d.map fun q => (q.1, g q.2)) E = prob d (fun x => E (g x)) := by
+  induction d with
+  | nil => rfl
+  | cons q d ih => rw [List.map_cons, prob_cons, prob_cons, ih]
+
+theorem prob_and_const (d : Space α) (b : Bool) (G : α → Bool) :
+    prob d (fun x => b && G x) = if b then prob d G else 0 := by
+  induction d with
+  | nil => cases b <;> rfl
+  | cons q d ih => rw [prob_cons, prob_cons, ih]; cases b <;> simp <;> grind
+
+theorem prob_congr (d : Space α) {E F : α → Bool} (h : ∀ x, E x = F x) :
+    prob d E = prob d F := by
+  have : E = F := funext h
+  rw [this]
+
+theorem lsum_map_mul (c : Rat) (L : List α) (g : α → Rat) :
+    lsum (L.map fun x => c * g x) = c * lsum (L.map g) := by
+  induction L with
+  | nil => simp [lsum]
+  | cons x L ih => simp only [List.map, lsum]; rw [ih]; grind
+
+theorem lsum_map_add (L : List α) (f g : α → Rat) :
+    lsum (L.map fun x => f x + g x) = lsum (L.map f) + lsum (L.map g) := by
+  induction L with
+  | nil => simp [lsum]; grind
+  | cons x L ih => simp only [List.map, lsum]; rw [ih]; grind
+
+theorem lsum_map_le (L : List α) {f g : α → Rat} (h : ∀ x ∈ L, f x ≤ g x) :
+    lsum (L.map f) ≤ lsum (L.map g) := by
+  induction L with
+  | nil => simp [lsum]
+  | cons x L ih =>
+    simp only [List.map, lsum]
+    have h1 := h x (by simp)
+    have h2 := ih (fun y hy => h y (by simp [hy]))
+    grind
+
+theorem lsum_map_nonneg (L : List α) {f : α → Rat} (h : ∀ x ∈ L, 0 ≤ f x) :
+    0 ≤ lsum (L.map f) := by
+  have := lsum_map_le L (f := fun _ => 0) (g := f) h
+  have e : lsum (L.map fun _ => (0 : Rat)) = 0 := by
+    clear h this
+    induction L with
+    | nil => rfl
+    | cons x L ih => simp only [List.map, lsum]; rw [ih]; grind
+  grind
+
+theorem lsum_map_const (L : List α) (c : Rat) : lsum (L.map fun _ => c) = c * rlen L := by
+  induction L with
+  | nil => simp [lsum, rlen]
+  | cons x L ih => simp only [List.map, lsum, rlen]; rw [ih]; grind
+
+theorem prob_sbind (d : Space α) (f : α → Space β) (E : β → Bool) :
+    prob (sbind d f) E = lsum (d.map fun p => p.1 * prob (f p.2) E) := by
+  induction d with
+  | nil => rfl
+  | cons p d ih =>
+    unfold sbind at *
+    rw [List.flatMap_cons, prob_append, prob_scale, ih]
+    rfl
+
+theorem lsum_weight_if (d : Space α) (E : α → Bool) (c : Rat) :
+    lsum (d.map fun p => p.1 * (if E p.2 then c else 0)) = prob d E * c := by
+  induction d with
+  | nil => simp [lsum, prob]
+  | cons p d ih =>
+    simp only [List.map, lsum] at *
+    rw [ih, prob_cons]
+    split <;> grind
+
+/-- **Independent draws multiply.**  The chance that all `s` draws land in `E` is
+`P(E)^s`. -/
+theorem prob_draws (d : Space α) (E : α → Bool) :
+    ∀ s : Nat, prob (draws d s) (fun l => l.all E) = prob d E ^ s
+  | 0 => by simp [draws, prob, lsum]; grind
+  | s + 1 => by
+    rw [draws, prob_sbind]
+    have h : ∀ p ∈ d, p.1 * prob ((draws d s).map fun q => (q.1, p.2 :: q.2)) (fun l => l.all E)
+        = p.1 * (if E p.2 then prob d E ^ s else 0) := by
+      intro p _
+      rw [prob_map_snd]
+      have e : (fun x : List α => (p.2 :: x).all E) = (fun x => E p.2 && x.all E) := by
+        funext x; simp
+      rw [e, prob_and_const, prob_draws d E s]
+    rw [List.map_congr_left h, lsum_weight_if, Rat.pow_succ, Rat.mul_comm]
+
+/-- **Independence.**  For two independent draws, `P(E ∧ F) = P(E) · P(F)`. -/
+theorem prob_pair (d : Space α) (e : Space β) (E : α → Bool) (F : β → Bool) :
+    prob (pair d e) (fun x => E x.1 && F x.2) = prob d E * prob e F := by
+  unfold pair
+  rw [prob_sbind]
+  have h : ∀ p ∈ d, p.1 * prob (e.map fun q => (q.1, (p.2, q.2))) (fun x => E x.1 && F x.2)
+      = p.1 * (if E p.2 then prob e F else 0) := by
+    intro p _
+    rw [prob_map_snd]
+    have e : (fun x : β => E (p.2, x).1 && F (p.2, x).2) = (fun x => E p.2 && F x) := rfl
+    rw [e, prob_and_const]
+  rw [List.map_congr_left h, lsum_weight_if]
+
+/-- Complement within a space: `P(not E) = P(everything) - P(E)`. -/
+theorem prob_not (d : Space α) (E : α → Bool) :
+    prob d (fun x => !E x) = prob d (fun _ => true) - prob d E := by
+  induction d with
+  | nil => simp [prob, lsum]; grind
+  | cons p d ih => rw [prob_cons, prob_cons, prob_cons, ih]; cases E p.2 <;> simp <;> grind
+
+theorem rlen_nonneg : ∀ L : List α, 0 ≤ rlen L
+  | [] => by simp [rlen]
+  | _ :: L => by have := rlen_nonneg L; simp only [rlen]; grind
+
+theorem rlen_pos {L : List α} (h : L ≠ []) : 0 < rlen L := by
+  cases L with
+  | nil => exact absurd rfl h
+  | cons x L => have := rlen_nonneg L; simp only [rlen]; grind
+
+theorem rcount_nonneg (E : α → Bool) : ∀ L : List α, 0 ≤ rcount E L
+  | [] => by simp [rcount]
+  | x :: L => by have := rcount_nonneg E L; simp only [rcount]; split <;> grind
+
+theorem rcount_le (E : α → Bool) : ∀ L : List α, rcount E L ≤ rlen L
+  | [] => by simp [rcount, rlen]
+  | x :: L => by have := rcount_le E L; simp only [rcount, rlen]; split <;> grind
+
+theorem prob_unif (xs : List α) (E : α → Bool) :
+    prob (unif xs) E = 1 / rlen xs * rcount E xs := by
+  unfold unif
+  generalize 1 / rlen xs = w
+  induction xs with
+  | nil => simp [prob, lsum, rcount]
+  | cons x xs ih =>
+    rw [List.map_cons, prob_cons, ih]; simp only [rcount]; split <;> grind
+
+theorem inv_nonneg' {a : Rat} (h : 0 ≤ a) : 0 ≤ a⁻¹ := by
+  by_cases h0 : a = 0
+  · rw [h0, Rat.inv_zero]; grind
+  · exact Rat.le_of_lt (Rat.inv_pos.mpr (by grind))
+
+theorem lsum_unif (xs : List α) (g : α → Rat) :
+    lsum ((unif xs).map fun p => p.1 * g p.2) = 1 / rlen xs * lsum (xs.map g) := by
+  unfold unif; rw [List.map_map]
+  generalize 1 / rlen xs = w
+  induction xs with
+  | nil => simp [lsum]
+  | cons x xs ih => simp only [List.map_cons, lsum, Function.comp] at *; rw [ih]; grind
+
+theorem one_div_mul_self {r : Rat} (h : 0 < r) : 1 / r * r = 1 := by
+  rw [Rat.div_def, Rat.one_mul, Rat.mul_comm]; exact Rat.mul_inv_cancel r (by grind)
+
+theorem mass_unif {xs : List α} (h : xs ≠ []) : prob (unif xs) (fun _ => true) = 1 := by
+  rw [prob_unif]
+  have : rcount (fun _ : α => true) xs = rlen xs := by
+    clear h; induction xs with
+    | nil => rfl
+    | cons x xs ih => simp only [rcount, rlen]; rw [ih]; simp
+  rw [this]; exact one_div_mul_self (rlen_pos h)
+
+end
+
+/-! ### The audit's own space -/
+
+/-- Fraction of wrong elements of one tensor. -/
+def frac (T : List Bool) : Rat := rcount (fun b => b) T / rlen T
+
+/-- Wrong-mass of a step (or of the trajectory tree): sum over tensors of the wrong
+fraction.  This is the `m` of `step_miss`. -/
+def wmass (ts : List (List Bool)) : Rat := lsum (ts.map frac)
+
+/-- One site: a uniform tensor, then a uniform element; the outcome is its wrong flag. -/
+def siteSpace (ts : List (List Bool)) : Space Bool := sbind (unif ts) unif
+
+/-- Trace sites: one uniform step, then `t` independent sites in it. -/
+def traceSpace (steps : List (List (List Bool))) (t : Nat) : Space (List Bool) :=
+  sbind (unif steps) fun st => draws (siteSpace st) t
+
+/-- The whole audit: trace sites and, independently, `tc` trajectory sites. -/
+def auditSpace (steps : List (List (List Bool))) (traj : List (List Bool)) (t tc : Nat) :
+    Space (List Bool × List Bool) :=
+  pair (traceSpace steps t) (draws (siteSpace traj) tc)
+
+/-- The audit misses when no drawn site is wrong. -/
+def missAll (x : List Bool × List Bool) : Bool :=
+  x.1.all (fun b => !b) && x.2.all (fun b => !b)
+
+/-- The step-averaged capped wrong-mass `X` of §2. -/
+def Xof (steps : List (List (List Bool))) : Rat :=
+  1 / rlen steps * lsum (steps.map fun st => capOne (wmass st))
+
+theorem frac_nonneg (T : List Bool) : 0 ≤ frac T := by
+  unfold frac; rw [Rat.div_def]
+  have h1 := rcount_nonneg (fun b : Bool => b) T
+  have h2 := rlen_nonneg T
+  have h3 : 0 ≤ (rlen T)⁻¹ := inv_nonneg' h2
+  exact Rat.mul_nonneg h1 h3
+
+theorem frac_le_one {T : List Bool} (h : T ≠ []) : frac T ≤ 1 := by
+  unfold frac
+  have h1 := rcount_le (fun b : Bool => b) T
+  have h2 := rlen_pos h
+  rw [Rat.div_def]
+  have h3 := Rat.mul_le_mul_of_nonneg_right h1 (Rat.le_of_lt (Rat.inv_pos.mpr h2))
+  rw [Rat.mul_inv_cancel _ (by grind)] at h3
+  exact h3
+
+theorem wmass_nonneg (ts : List (List Bool)) : 0 ≤ wmass ts :=
+  lsum_map_nonneg ts (fun T _ => frac_nonneg T)
+
+theorem wmass_le {ts : List (List Bool)} (h : ∀ T ∈ ts, T ≠ []) : wmass ts ≤ rlen ts := by
+  unfold wmass
+  have := lsum_map_le ts (f := frac) (g := fun _ => 1) (fun T hT => frac_le_one (h T hT))
+  rw [lsum_map_const] at this; grind
+
+/-- One site hits a wrong element with probability `γ·m`, `γ = 1/M`. -/
+theorem site_hit (ts : List (List Bool)) :
+    prob (siteSpace ts) (fun b => b) = 1 / rlen ts * wmass ts := by
+  unfold siteSpace
+  rw [prob_sbind, lsum_unif ts (fun T => prob (unif T) (fun b => b))]
+  have h : ∀ T ∈ ts, prob (unif T) (fun b => b) = frac T := by
+    intro T _
+    rw [prob_unif, frac, Rat.div_def, Rat.div_def, Rat.one_mul, Rat.mul_comm]
+  rw [List.map_congr_left h]; rfl
+
+theorem site_mass {ts : List (List Bool)} (h0 : ts ≠ []) (h : ∀ T ∈ ts, T ≠ []) :
+    prob (siteSpace ts) (fun _ => true) = 1 := by
+  unfold siteSpace
+  rw [prob_sbind, lsum_unif ts (fun T => prob (unif T) (fun _ => true))]
+  have e : ∀ T ∈ ts, prob (unif T) (fun _ => true) = 1 := fun T hT => mass_unif (h T hT)
+  rw [List.map_congr_left e, lsum_map_const, Rat.one_mul]
+  exact one_div_mul_self (rlen_pos h0)
+
+/-- One site misses with probability `1 - γ·m`. -/
+theorem site_miss {ts : List (List Bool)} (h0 : ts ≠ []) (h : ∀ T ∈ ts, T ≠ []) :
+    prob (siteSpace ts) (fun b => !b) = 1 - 1 / rlen ts * wmass ts := by
+  have := prob_not (siteSpace ts) (fun b => b)
+  rw [site_mass h0 h, site_hit] at this
+  exact this
+
+/-- `t` sites in one step all miss with probability `(1 - γ·m)^t`. -/
+theorem step_all_miss {ts : List (List Bool)} (h0 : ts ≠ []) (h : ∀ T ∈ ts, T ≠ []) (t : Nat) :
+    prob (draws (siteSpace ts) t) (fun l => l.all fun b => !b) = (1 - 1 / rlen ts * wmass ts) ^ t := by
+  rw [prob_draws, site_miss h0 h]
+
+theorem one_le_rlen {α : Type} {L : List α} (h : L ≠ []) : 1 ≤ rlen L := by
+  cases L with
+  | nil => exact absurd rfl h
+  | cons x L => have := rlen_nonneg L; simp only [rlen]; grind
+
+/-- **Per step, from the model.**  With `M` tensors and at least `2M` honest sites in the
+step, all of them miss with probability at most `1 - 3/4 · min(1, m)`. -/
+theorem step_catch {ts : List (List Bool)} {M t : Nat} (h0 : ts ≠ []) (h : ∀ T ∈ ts, T ≠ [])
+    (hM : rlen ts = (M : Rat)) (ht : M * 2 ≤ t) :
+    (1 - 1 / rlen ts * wmass ts) ^ t ≤ 1 - 3 / 4 * capOne (wmass ts) := by
+  have hr1 := one_le_rlen h0
+  have hrp := rlen_pos h0
+  have hγ0 : 0 ≤ 1 / rlen ts := by
+    rw [Rat.div_def, Rat.one_mul]; exact Rat.le_of_lt (Rat.inv_pos.mpr hrp)
+  have hγr : 1 / rlen ts * rlen ts = 1 := one_div_mul_self hrp
+  have hγ1 : 1 / rlen ts ≤ 1 := by
+    have := Rat.mul_le_mul_of_nonneg_left hr1 hγ0; grind
+  have hMγ : (M : Rat) * (1 / rlen ts) = 1 := by rw [← hM, Rat.mul_comm]; exact hγr
+  have hm0 := wmass_nonneg ts
+  have hmle := wmass_le h
+  have hmγ : wmass ts * (1 / rlen ts) ≤ 1 := by
+    have := Rat.mul_le_mul_of_nonneg_right hmle hγ0; grind
+  have hs := step_miss t hm0 hγ0 hγ1 hmγ
+  have hb := beta_two_rounds hγ0 hγ1 hMγ
+  obtain ⟨d, rfl⟩ : ∃ d, t = M * 2 + d := ⟨t - M * 2, by omega⟩
+  have ha := pow_anti (by grind : 0 ≤ 1 - 1 / rlen ts) (by grind) (M * 2) d
+  have hc0 := capOne_nonneg hm0
+  have hc := Rat.mul_le_mul_of_nonneg_left
+    (by grind : 3 / 4 ≤ 1 - (1 - 1 / rlen ts) ^ (M * 2 + d)) hc0
+  rw [Rat.mul_comm (1 / rlen ts)]
+  grind
+
+theorem trace_miss_eq (steps : List (List (List Bool))) (t : Nat)
+    (h0 : ∀ st ∈ steps, st ≠ []) (h : ∀ st ∈ steps, ∀ T ∈ st, T ≠ []) :
+    prob (traceSpace steps t) (fun l => l.all fun b => !b) =
+      1 / rlen steps * lsum (steps.map fun st => (1 - 1 / rlen st * wmass st) ^ t) := by
+  unfold traceSpace
+  rw [prob_sbind, lsum_unif steps (fun st => prob (draws (siteSpace st) t) (fun l => l.all fun b => !b))]
+  have e : ∀ st ∈ steps, prob (draws (siteSpace st) t) (fun l => l.all fun b => !b) =
+      (1 - 1 / rlen st * wmass st) ^ t := fun st hst => step_all_miss (h0 st hst) (h st hst) t
+  rw [List.map_congr_left e]
+
+/-- **Detection from the model.**  Every step has `M` tensors, the trajectory tree has `M_w`
+weight tensors, no tensor is empty, the honest members draw at least `2M` trace sites and
+`2·M_w` trajectory sites, and the deviation is fixed before the draw.  Then the audit misses
+with probability at most `1 - 9/16 · min(1, X+Φ)`, where `X` is the step average of
+`min(1, m)` and `Φ = min(1, m_w)`. -/
+theorem audit_miss_bound (steps : List (List (List Bool))) (traj : List (List Bool))
+    {M Mw t tc : Nat} (hs : steps ≠ [])
+    (h0 : ∀ st ∈ steps, st ≠ []) (h : ∀ st ∈ steps, ∀ T ∈ st, T ≠ [])
+    (hM : ∀ st ∈ steps, rlen st = (M : Rat)) (ht : M * 2 ≤ t)
+    (hw0 : traj ≠ []) (hw : ∀ T ∈ traj, T ≠ []) (hMw : rlen traj = (Mw : Rat))
+    (htc : Mw * 2 ≤ tc) :
+    prob (auditSpace steps traj t tc) missAll ≤
+      1 - 9 / 16 * capOne (Xof steps + capOne (wmass traj)) := by
+  have hpair : prob (auditSpace steps traj t tc) missAll =
+      prob (traceSpace steps t) (fun l => l.all fun b => !b) *
+      prob (draws (siteSpace traj) tc) (fun l => l.all fun b => !b) := by
+    unfold auditSpace
+    exact prob_pair _ _ (fun l : List Bool => l.all fun b => !b)
+      (fun l : List Bool => l.all fun b => !b)
+  rw [hpair, trace_miss_eq steps t h0 h, step_all_miss hw0 hw tc]
+  -- trace part
+  have hK := rlen_pos hs
+  have hw' : 0 ≤ 1 / rlen steps := by
+    rw [Rat.div_def, Rat.one_mul]; exact Rat.le_of_lt (Rat.inv_pos.mpr hK)
+  have hstep : ∀ st ∈ steps, (1 - 1 / rlen st * wmass st) ^ t ≤
+      1 + (-(3 / 4)) * capOne (wmass st) := by
+    intro st hst
+    have := step_catch (h0 st hst) (h st hst) (hM st hst) ht
+    grind
+  have hsum := lsum_map_le steps hstep
+  rw [lsum_map_add steps (fun _ => (1 : Rat)) (fun st => (-(3 / 4)) * capOne (wmass st)),
+    lsum_map_const, lsum_map_mul] at hsum
+  have hT := Rat.mul_le_mul_of_nonneg_left hsum hw'
+  have hKK := one_div_mul_self hK
+  have hTnn : 0 ≤ 1 / rlen steps * lsum (steps.map fun st => (1 - 1 / rlen st * wmass st) ^ t) := by
+    apply Rat.mul_nonneg hw'
+    apply lsum_map_nonneg
+    intro st hst
+    apply pow_nonneg'
+    have hr := rlen_pos (h0 st hst)
+    have hle := wmass_le (h st hst)
+    have hg : 0 ≤ 1 / rlen st := by
+      rw [Rat.div_def, Rat.one_mul]; exact Rat.le_of_lt (Rat.inv_pos.mpr hr)
+    have := Rat.mul_le_mul_of_nonneg_left hle hg
+    have := one_div_mul_self hr
+    grind
+  -- trajectory part
+  have hW := step_catch hw0 hw hMw htc
+  have hWnn : 0 ≤ (1 - 1 / rlen traj * wmass traj) ^ tc := by
+    apply pow_nonneg'
+    have hr := rlen_pos hw0
+    have hle := wmass_le hw
+    have hg : 0 ≤ 1 / rlen traj := by
+      rw [Rat.div_def, Rat.one_mul]; exact Rat.le_of_lt (Rat.inv_pos.mpr hr)
+    have := Rat.mul_le_mul_of_nonneg_left hle hg
+    have := one_div_mul_self hr
+    grind
+  have hX0 : 0 ≤ Xof steps := by
+    unfold Xof
+    exact Rat.mul_nonneg hw' (lsum_map_nonneg steps (fun st _ => capOne_nonneg (wmass_nonneg st)))
+  have hΦ0 := capOne_nonneg (wmass_nonneg traj)
+  have htd := total_detect (a := 1 - 1 / rlen steps *
+      lsum (steps.map fun st => (1 - 1 / rlen st * wmass st) ^ t))
+    (b := 1 - (1 - 1 / rlen traj * wmass traj) ^ tc) (β := 3 / 4)
+    (X := Xof steps) (Φ := capOne (wmass traj)) (by grind) (by grind) hX0 hΦ0
+    (by unfold Xof; grind) (by grind) (by grind) (by grind)
+  grind
+
+/-- The audit space is a probability space (total weight 1), so `1 - P(miss)` is the catch
+probability. -/
+theorem audit_mass (steps : List (List (List Bool))) (traj : List (List Bool)) (t tc : Nat)
+    (hs : steps ≠ []) (h0 : ∀ st ∈ steps, st ≠ []) (h : ∀ st ∈ steps, ∀ T ∈ st, T ≠ [])
+    (hw0 : traj ≠ []) (hw : ∀ T ∈ traj, T ≠ []) :
+    prob (auditSpace steps traj t tc) (fun _ => true) = 1 := by
+  have hd : ∀ (ts : List (List Bool)) (n : Nat), ts ≠ [] → (∀ T ∈ ts, T ≠ []) →
+      prob (draws (siteSpace ts) n) (fun _ => true) = 1 := by
+    intro ts n a b
+    rw [prob_congr _ (F := fun l : List Bool => l.all fun _ => true) (by intro l; simp),
+      prob_draws, site_mass a b]
+    clear a b; induction n with
+    | zero => rfl
+    | succ n ih => rw [Rat.pow_succ, ih]; grind
+  have htr : prob (traceSpace steps t) (fun _ => true) = 1 := by
+    unfold traceSpace
+    rw [prob_sbind, lsum_unif steps (fun st => prob (draws (siteSpace st) t) (fun _ => true))]
+    have e : ∀ st ∈ steps, prob (draws (siteSpace st) t) (fun _ => true) = 1 :=
+      fun st hst => hd st t (h0 st hst) (h st hst)
+    rw [List.map_congr_left e, lsum_map_const, Rat.one_mul]
+    exact one_div_mul_self (rlen_pos hs)
+  unfold auditSpace
+  have hp := prob_pair (traceSpace steps t) (draws (siteSpace traj) tc)
+    (fun _ => true) (fun _ => true)
+  rw [htr, hd traj tc hw0 hw] at hp
+  exact (show (1 : Rat) * 1 = 1 by grind) ▸ hp
+
+/-- **The audit catches with probability at least `9/16 · min(1, X+Φ)`**, derived from the
+sampling model rather than assumed. -/
+theorem audit_catch_prob (steps : List (List (List Bool))) (traj : List (List Bool))
+    {M Mw t tc : Nat} (hs : steps ≠ [])
+    (h0 : ∀ st ∈ steps, st ≠ []) (h : ∀ st ∈ steps, ∀ T ∈ st, T ≠ [])
+    (hM : ∀ st ∈ steps, rlen st = (M : Rat)) (ht : M * 2 ≤ t)
+    (hw0 : traj ≠ []) (hw : ∀ T ∈ traj, T ≠ []) (hMw : rlen traj = (Mw : Rat))
+    (htc : Mw * 2 ≤ tc) :
+    9 / 16 * capOne (Xof steps + capOne (wmass traj)) ≤
+      prob (auditSpace steps traj t tc) (fun x => !missAll x) := by
+  rw [prob_not, audit_mass steps traj t tc hs h0 h hw0 hw]
+  have := audit_miss_bound steps traj hs h0 h hM ht hw0 hw hMw htc
+  grind
+
+/-! ## 10. The savings assumption, derived from an explicit cost model
+
+§3 used `saving ≤ c · min(1, X+Φ)` as an assumption.  Here it is derived from four explicit
+premises about where a worker's cost goes:
+
+* every element of every committed tensor has a cost `cost ≥ 0`; the worker's saving on it is
+  `0 ≤ saved ≤ cost`;
+* an element that is still within tolerance saves nothing (`wrong = false → saved = 0`): a
+  value the verifier accepts is assumed to cost as much as computing it properly.  §11 bounds
+  what a worker can do inside the tolerance;
+* no tensor dominates its step: `n_T · max cost in T ≤ c_step` (tensor size times its most
+  expensive element is at most the step's cost bound);
+* every step costs at most `c_step`, and the optimizer trajectories cost at most `c_opt` in
+  total, with the same tensor condition.
+
+`cost_premise_needed` shows the tensor condition cannot simply be dropped: with one expensive
+element in a large tensor, skipping it saves the whole step while the audit almost never
+lands on it, and deviating pays despite collateral sized by the existing rule. -/
+
+/-- One committed element: whether it is outside the tolerance, what it costs to compute,
+and what the worker saved on it. -/
+structure Elem where
+  wrong : Bool
+  cost : Rat
+  saved : Rat
+
+def flags (T : List Elem) : List Bool := T.map (·.wrong)
+def tsaved (T : List Elem) : Rat := lsum (T.map (·.saved))
+def tcost (T : List Elem) : Rat := lsum (T.map (·.cost))
+def ssaved (st : List (List Elem)) : Rat := lsum (st.map tsaved)
+def scost (st : List (List Elem)) : Rat := lsum (st.map tcost)
+
+/-- The cost premises for one step (or for the trajectory tree) with cost bound `cs`. -/
+def CostModel (st : List (List Elem)) (cs : Rat) : Prop :=
+  (∀ T ∈ st, ∀ e ∈ T, 0 ≤ e.saved ∧ e.saved ≤ e.cost ∧ (e.wrong = false → e.saved = 0) ∧
+    rlen T * e.cost ≤ cs) ∧ scost st ≤ cs
+
+theorem rcount_flags (T : List Elem) (c : Rat) :
+    lsum (T.map fun e => if e.wrong then c else 0) = c * rcount (fun b => b) (flags T) := by
+  induction T with
+  | nil => simp [lsum, rcount, flags]
+  | cons e T ih =>
+    simp only [List.map, lsum, flags, rcount] at *
+    rw [ih]; cases e.wrong <;> simp <;> grind
+
+theorem tensor_saving {T : List Elem} {cs : Rat}
+    (h : ∀ e ∈ T, 0 ≤ e.saved ∧ e.saved ≤ e.cost ∧ (e.wrong = false → e.saved = 0) ∧
+      rlen T * e.cost ≤ cs) :
+    tsaved T ≤ cs * frac (flags T) := by
+  cases T with
+  | nil => simp [tsaved, lsum, frac, flags, rcount, rlen]; grind
+  | cons e0 T' =>
+    have hne : (e0 :: T') ≠ [] := by simp
+    have hr := rlen_pos hne
+    have hinv : 0 ≤ (rlen (e0 :: T'))⁻¹ := Rat.le_of_lt (Rat.inv_pos.mpr hr)
+    have hei : ∀ e ∈ e0 :: T', e.saved ≤
+        (if e.wrong then cs * (rlen (e0 :: T'))⁻¹ else 0) := by
+      intro e he
+      obtain ⟨h1, h2, h3, h4⟩ := h e he
+      split
+      · have := Rat.mul_le_mul_of_nonneg_right
+          (show rlen (e0 :: T') * e.saved ≤ cs by
+            have := Rat.mul_le_mul_of_nonneg_left h2 (Rat.le_of_lt hr); grind) hinv
+        rw [Rat.mul_comm (rlen (e0 :: T')), Rat.mul_assoc,
+          Rat.mul_inv_cancel _ (by grind), Rat.mul_one] at this
+        exact this
+      · grind
+    have hs := lsum_map_le (e0 :: T') hei
+    rw [rcount_flags] at hs
+    unfold tsaved frac
+    have hl : rlen (flags (e0 :: T')) = rlen (e0 :: T') := by
+      unfold flags; clear hs hei h; generalize e0 :: T' = L; induction L with
+      | nil => rfl
+      | cons x L ih => simp only [List.map, rlen]; rw [ih]
+    rw [hl, Rat.div_def]
+    grind
+
+theorem capOne_split {cs m S : Rat} (h1 : S ≤ cs) (h2 : S ≤ cs * m) :
+    S ≤ cs * capOne m := by
+  unfold capOne; split
+  · exact h2
+  · grind
+
+/-- **Per step: saving ≤ c_step · min(1, m).** -/
+theorem step_saving {st : List (List Elem)} {cs : Rat} (h : CostModel st cs) :
+    ssaved st ≤ cs * capOne (wmass (st.map flags)) := by
+  obtain ⟨hT, hc⟩ := h
+  apply capOne_split
+  · have : ssaved st ≤ scost st := by
+      unfold ssaved scost
+      apply lsum_map_le
+      intro T hTm
+      unfold tsaved tcost
+      exact lsum_map_le T (fun e he => (hT T hTm e he).2.1)
+    grind
+  · have := lsum_map_le st (f := tsaved) (g := fun T => cs * frac (flags T))
+      (fun T hTm => tensor_saving (hT T hTm))
+    rw [lsum_map_mul] at this
+    unfold ssaved wmass
+    rw [List.map_map]
+    exact this
+
+theorem mix_le {c1 c2 X Φ : Rat} (h1 : 0 ≤ c1) (h2 : 0 ≤ c2) (hX0 : 0 ≤ X) (hX1 : X ≤ 1)
+    (hΦ0 : 0 ≤ Φ) (hΦ1 : Φ ≤ 1) :
+    c1 * X + c2 * Φ ≤ (c1 + c2) * capOne (X + Φ) := by
+  have a1 := Rat.mul_nonneg h1 hΦ0
+  have a2 := Rat.mul_nonneg h2 hX0
+  have b1 := Rat.mul_le_mul_of_nonneg_left hX1 h1
+  have b2 := Rat.mul_le_mul_of_nonneg_left hΦ1 h2
+  unfold capOne; split <;> grind
+
+theorem Xof_le_one (steps : List (List (List Bool))) (hs : steps ≠ []) : Xof steps ≤ 1 := by
+  unfold Xof
+  have := lsum_map_le steps (f := fun st => capOne (wmass st)) (g := fun _ => 1)
+    (fun st _ => capOne_le_one _)
+  rw [lsum_map_const] at this
+  have hK := rlen_pos hs
+  have hw : 0 ≤ 1 / rlen steps := by
+    rw [Rat.div_def, Rat.one_mul]; exact Rat.le_of_lt (Rat.inv_pos.mpr hK)
+  have := Rat.mul_le_mul_of_nonneg_left this hw
+  have := one_div_mul_self hK
+  grind
+
+/-- Total saving of a run: every step plus the optimizer trajectories. -/
+def runSaved (steps : List (List (List Elem))) (traj : List (List Elem)) : Rat :=
+  lsum (steps.map ssaved) + ssaved traj
+
+/-- **The savings assumption, as a theorem.**  Under the cost model, with `K` steps each
+costing at most `c_step` and trajectories costing at most `c_opt`, the saving is at most
+`(K · c_step + c_opt) · min(1, X + Φ)`, the same `X` and `Φ` that the audit's catch
+probability is stated in (`audit_catch_prob`). -/
+theorem run_saving (steps : List (List (List Elem))) (traj : List (List Elem)) {cs co : Rat}
+    (hs : steps ≠ []) (hcs : 0 ≤ cs) (hco : 0 ≤ co)
+    (hst : ∀ st ∈ steps, CostModel st cs) (htr : CostModel traj co) :
+    runSaved steps traj ≤ (cs * rlen steps + co) *
+      capOne (Xof (steps.map fun st => st.map flags) + capOne (wmass (traj.map flags))) := by
+  have hs' : steps.map (fun st => st.map flags) ≠ [] := by simp [hs]
+  have hX1 := Xof_le_one _ hs'
+  have hX0 : 0 ≤ Xof (steps.map fun st => st.map flags) := by
+    unfold Xof
+    have hK := rlen_pos hs'
+    exact Rat.mul_nonneg (by rw [Rat.div_def, Rat.one_mul]; exact Rat.le_of_lt (Rat.inv_pos.mpr hK))
+      (lsum_map_nonneg _ (fun st _ => capOne_nonneg (wmass_nonneg st)))
+  have hΦ0 := capOne_nonneg (wmass_nonneg (traj.map flags))
+  have hΦ1 := capOne_le_one (wmass (traj.map flags))
+  have hmix := mix_le (Rat.mul_nonneg hcs (rlen_nonneg steps)) hco hX0 hX1 hΦ0 hΦ1
+  have htraj := step_saving htr
+  have hsteps : lsum (steps.map ssaved) ≤
+      lsum (steps.map fun st => cs * capOne (wmass (st.map flags))) :=
+    lsum_map_le steps (fun st hm => step_saving (hst st hm))
+  rw [lsum_map_mul] at hsteps
+  have hlen : rlen (steps.map fun st => st.map flags) = rlen steps := by
+    clear hs hs' hst hsteps hX1 hX0 hmix; induction steps with
+    | nil => rfl
+    | cons x L ih => simp only [List.map, rlen]; rw [ih]
+  have hX : cs * rlen steps * Xof (steps.map fun st => st.map flags) =
+      cs * lsum (steps.map fun st => capOne (wmass (st.map flags))) := by
+    unfold Xof
+    rw [hlen, List.map_map]
+    have := one_div_mul_self (rlen_pos hs)
+    have e : (fun st => capOne (wmass st)) ∘ (fun st : List (List Elem) => st.map flags) =
+      fun st => capOne (wmass (st.map flags)) := rfl
+    rw [e]
+    generalize lsum (steps.map fun st => capOne (wmass (st.map flags))) = S at *
+    generalize rlen steps = r at *
+    grind
+  unfold runSaved
+  grind
+
+theorem rlen_map {α β : Type} (f : α → β) : ∀ L : List α, rlen (L.map f) = rlen L
+  | [] => rfl
+  | _ :: L => by simp only [List.map, rlen]; rw [rlen_map f L]
+
+/-- **End to end, with both former assumptions discharged.**  Collateral sized by the existing
+rule, the cost model of this section with `K·c_step + c_opt ≤ c`, and the sampling model of
+§9 with at least `2M` honest trace sites and `2·M_w` honest trajectory sites: deviating never
+pays, and strictly loses whenever it changes any committed value
+(`z = min(1, X+Φ) > 0`).  What remains assumed is only what the premises say, plus
+collision resistance (§5) for "an opened value is the committed value". -/
+theorem sampled_audit_deters_model {P m R C K c : Nat} {cs co : Rat} {M Mw t tc : Nat}
+    (steps : List (List (List Elem))) (traj : List (List Elem))
+    (hS : Collateral.Sufficient P m R C K) (hP : 0 < P) (hR : 0 < R)
+    (hc : 1600 * c ≤ 9 * m * C)
+    (hcs : 0 ≤ cs) (hco : 0 ≤ co) (hst : ∀ st ∈ steps, CostModel st cs)
+    (htr : CostModel traj co) (hbudget : cs * rlen steps + co ≤ (c : Rat))
+    (hs : steps ≠ []) (h0 : ∀ st ∈ steps, st ≠ []) (h : ∀ st ∈ steps, ∀ T ∈ st, T ≠ [])
+    (hM : ∀ st ∈ steps, rlen st = (M : Rat)) (ht : M * 2 ≤ t)
+    (hw0 : traj ≠ []) (hw : ∀ T ∈ traj, T ≠ []) (hMw : rlen traj = (Mw : Rat))
+    (htc : Mw * 2 ≤ tc) :
+    let F := steps.map fun st => st.map flags
+    let W := traj.map flags
+    let z := capOne (Xof F + capOne (wmass W))
+    let D := prob (auditSpace F W t tc) (fun x => !missAll x)
+    devPayoff R K c (runSaved steps traj) ((P : Rat) / 10000 * D) ≤ honPayoff R c ∧
+      (0 < z → devPayoff R K c (runSaved steps traj) ((P : Rat) / 10000 * D) < honPayoff R c) := by
+  intro F W z D
+  have hflag : ∀ T : List Elem, T ≠ [] → flags T ≠ [] := by
+    intro T hT; cases T with
+    | nil => exact absurd rfl hT
+    | cons _ _ => simp [flags]
+  have hF : F ≠ [] := by simp [F, hs]
+  have hF0 : ∀ st ∈ F, st ≠ [] := by
+    intro st hst
+    obtain ⟨s0, hs0, rfl⟩ := List.mem_map.mp hst
+    simpa using h0 s0 hs0
+  have hF1 : ∀ st ∈ F, ∀ T ∈ st, T ≠ [] := by
+    intro st hst T hT
+    obtain ⟨s0, hs0, rfl⟩ := List.mem_map.mp hst
+    obtain ⟨T0, hT0, rfl⟩ := List.mem_map.mp hT
+    exact hflag T0 (h s0 hs0 T0 hT0)
+  have hFM : ∀ st ∈ F, rlen st = (M : Rat) := by
+    intro st hst
+    obtain ⟨s0, hs0, rfl⟩ := List.mem_map.mp hst
+    rw [rlen_map]; exact hM s0 hs0
+  have hW0 : W ≠ [] := by simp [W, hw0]
+  have hW1 : ∀ T ∈ W, T ≠ [] := by
+    intro T hT
+    obtain ⟨T0, hT0, rfl⟩ := List.mem_map.mp hT
+    exact hflag T0 (hw T0 hT0)
+  have hWM : rlen W = (Mw : Rat) := by simp only [W]; rw [rlen_map]; exact hMw
+  have hD := audit_catch_prob F W hF hF0 hF1 hFM ht hW0 hW1 hWM htc
+  have hsv := run_saving steps traj hs hcs hco hst htr
+  have hz : 0 ≤ z := capOne_nonneg (by
+    have hX0 : 0 ≤ Xof F := by
+      unfold Xof
+      exact Rat.mul_nonneg (by rw [Rat.div_def, Rat.one_mul]; exact Rat.le_of_lt (Rat.inv_pos.mpr (rlen_pos hF)))
+        (lsum_map_nonneg _ (fun st _ => capOne_nonneg (wmass_nonneg st)))
+    have := capOne_nonneg (wmass_nonneg W)
+    grind)
+  have hsave : runSaved steps traj ≤ (c : Rat) * z :=
+    Rat.le_trans hsv (Rat.mul_le_mul_of_nonneg_right hbudget hz)
+  exact sampled_audit_deters hS hP hR hc hz hsave hD
+
+/-- The counterexample tensor: one element carries the whole step's cost, fifteen cost
+nothing. -/
+def heavyTensor : List Elem := ⟨true, 8, 8⟩ :: List.replicate 15 ⟨false, 0, 0⟩
+
+/-- **The tensor condition is needed.**  Every commitment is audited (`P = 100 %`), margin
+`λ = 3`, declared and true cost `8`, reward `8`, collateral `24` (which satisfies the
+existing collateral rule), two honest sites in the one-tensor step and two trajectory sites.
+The worker skips the one expensive element, saving its whole cost; the audit catches it only
+with probability `31/256`, and deviating pays.  Only the tensor condition of `CostModel`
+fails (`16 · 8 > 8`). -/
+theorem cost_premise_needed :
+    Collateral.Sufficient 10000 300 8 8 24 ∧ 1600 * 8 ≤ 9 * 300 * 8 ∧
+    ¬ CostModel [heavyTensor] 8 ∧
+    prob (auditSpace [[flags heavyTensor]] [[false]] 2 2) (fun x => !missAll x) = 31 / 256 ∧
+    honPayoff 8 8 < devPayoff 8 24 8 (ssaved [heavyTensor])
+      ((10000 : Nat) / 10000 * prob (auditSpace [[flags heavyTensor]] [[false]] 2 2)
+        (fun x => !missAll x)) := by
+  have hD : prob (auditSpace [[flags heavyTensor]] [[false]] 2 2) (fun x => !missAll x) =
+      31 / 256 := by
+    rw [prob_not, audit_mass _ _ 2 2 (by simp) (by simp) (by simp [heavyTensor, flags])
+      (by simp) (by simp)]
+    unfold auditSpace missAll
+    rw [prob_pair _ _ (fun l : List Bool => l.all fun b => !b) (fun l : List Bool => l.all fun b => !b),
+      trace_miss_eq _ 2 (by simp) (by simp [heavyTensor, flags]),
+      step_all_miss (by simp) (by simp)]
+    simp [heavyTensor, flags, wmass, frac, rcount, rlen, lsum, List.replicate]
+    grind
+  refine ⟨by unfold Collateral.Sufficient Collateral.required; decide, by decide, ?_, hD, ?_⟩
+  · intro hc
+    have := (hc.1 heavyTensor (by simp) ⟨true, 8, 8⟩ (by simp [heavyTensor])).2.2.2
+    simp [heavyTensor, rlen, List.replicate] at this
+    grind
+  · rw [hD]
+    simp [devPayoff, honPayoff, ssaved, tsaved, heavyTensor, lsum, List.replicate]
+    grind
+
+/-! ## 11. What a worker can do inside the tolerance
+
+§4 shows an honest value always passes.  The other direction: a value the verifier accepts
+is only known to be within the tolerance, so a worker can shift any committed value by up to
+its tolerance without ever being caught.  These theorems bound that shift and show the bound
+is reached.  The verifier recomputes each step from the worker's own committed inputs, so a
+shift made in one step becomes the input of the next; `drift_bound` follows it through a
+whole local run. -/
+
+/-- **Per element.**  An accepted value is within `τ + τ_h` of any honest value that is
+within `τ_h` of the exact one (`τ_h` is the honest rounding error of §4, at most `τ`), so
+the shift relative to honest work is at most `2τ`. -/
+theorem accepted_near_honest {v hv ex τ τh : Rat} (hacc : rabs (v - ex) ≤ τ)
+    (hhon : rabs (hv - ex) ≤ τh) : rabs (v - hv) ≤ τ + τh :=
+  two_sided hacc hhon
+
+/-- The per-element bound is reached: `ex + τ` passes the check and sits `τ` from the exact
+value, so a worker can always shift by the full tolerance. -/
+theorem shift_by_tolerance_passes {ex τ : Rat} (h : 0 ≤ τ) :
+    rabs ((ex + τ) - ex) ≤ τ ∧ rabs ((ex + τ) - ex) = τ := by
+  have e : ex + τ - ex = τ := by grind
+  rw [e]; unfold rabs; split <;> grind
+
+/-- Bound on the accumulated shift after `k` steps when each step's map is `L`-Lipschitz and
+each committed state may be off by `τ` from the recomputation from the previous one. -/
+def driftBound (L τ d0 : Rat) : Nat → Rat
+  | 0 => d0
+  | k + 1 => L * driftBound L τ d0 k + τ
+
+/-- **Drift through a local run.**  Honest states follow `θ_{j+1} = F_j(θ_j)`; the worker's
+committed states pass every per-step check, i.e. `|θ'_{j+1} − F_j(θ'_j)| ≤ τ`.  If every
+`F_j` is `L`-Lipschitz, the committed state after `k` steps is within
+`driftBound L τ |θ'_0 − θ_0| k` of the honest one. -/
+theorem drift_bound {F : Nat → Rat → Rat} {L τ : Rat} (hL : 0 ≤ L)
+    (hLip : ∀ j x y, rabs (F j x - F j y) ≤ L * rabs (x - y))
+    (θ θ' : Nat → Rat) (hθ : ∀ j, θ (j + 1) = F j (θ j))
+    (hθ' : ∀ j, rabs (θ' (j + 1) - F j (θ' j)) ≤ τ) :
+    ∀ k, rabs (θ' k - θ k) ≤ driftBound L τ (rabs (θ' 0 - θ 0)) k
+  | 0 => by simp [driftBound]
+  | k + 1 => by
+    have ih := drift_bound hL hLip θ θ' hθ hθ' k
+    have h1 := rabs_add_le (θ' (k + 1) - F k (θ' k)) (F k (θ' k) - F k (θ k))
+    have e : θ' (k + 1) - F k (θ' k) + (F k (θ' k) - F k (θ k)) = θ' (k + 1) - θ (k + 1) := by
+      rw [hθ k]; grind
+    rw [e] at h1
+    have h2 := hLip k (θ' k) (θ k)
+    have h3 := Rat.mul_le_mul_of_nonneg_left ih hL
+    have h4 := hθ' k
+    simp only [driftBound]
+    grind
+
+/-- For a non-expanding step (`L ≤ 1`, e.g. a decoupled-weight-decay update viewed as a map of
+the weight with the gradient statistics fixed), the bound is linear: `d_0 + k·τ`. -/
+theorem driftBound_one (τ d0 : Rat) : ∀ k : Nat, driftBound 1 τ d0 k = d0 + k * τ
+  | 0 => by simp [driftBound]; grind
+  | k + 1 => by
+    simp only [driftBound]; rw [driftBound_one τ d0 k]
+    have : ((k + 1 : Nat) : Rat) = (k : Rat) + 1 := by simp
+    rw [this]; grind
+
+/-- **Tight.**  With the identity map (1-Lipschitz) and a shift of exactly `τ` per step, the
+committed trajectory passes every check and ends exactly `k·τ` from the honest one.  At
+`k = 500` local steps that is `500 τ`. -/
+theorem drift_attained {τ : Rat} (hτ : 0 ≤ τ) (θ0 : Rat) (k : Nat) :
+    (∀ j : Nat, rabs ((θ0 + ((j + 1 : Nat) : Rat) * τ) - (θ0 + (j : Rat) * τ)) ≤ τ) ∧
+      rabs ((θ0 + (k : Rat) * τ) - θ0) = k * τ := by
+  constructor
+  · intro j
+    have : ((j + 1 : Nat) : Rat) = (j : Rat) + 1 := by simp
+    rw [this]
+    have e : θ0 + ((j : Rat) + 1) * τ - (θ0 + (j : Rat) * τ) = τ := by grind
+    rw [e]; unfold rabs; split <;> grind
+  · have e : θ0 + (k : Rat) * τ - θ0 = k * τ := by grind
+    rw [e]
+    have hk : (0 : Rat) ≤ (k : Rat) := by
+      have := (Rat.natCast_le_natCast (a := 0) (b := k)).mpr (Nat.zero_le k); grind
+    have := Rat.mul_nonneg hk hτ
+    unfold rabs; split <;> grind
+
 #print axioms step_miss
 #print axioms beta_two_rounds
 #print axioms total_detect
@@ -1054,5 +1912,16 @@ theorem hashing_compare :
 #print axioms epoch_all_audited_bounds
 #print axioms withStats_compare
 #print axioms hashing_compare
+#print axioms audit_catch_prob
+#print axioms run_saving
+#print axioms sampled_audit_deters_model
+#print axioms cost_premise_needed
+#print axioms accepted_near_honest
+#print axioms shift_by_tolerance_passes
+#print axioms drift_bound
+#print axioms driftBound_one
+#print axioms drift_attained
+#print axioms epoch_brackets
+#print axioms old_and_ratio_brackets
 
 end FlchainFormal.AuditScale
