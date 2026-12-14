@@ -1,0 +1,316 @@
+{
+ "info": {
+  "device": "mps",
+  "platform": "macOS-27.2.1-arm64-arm-64bit",
+  "machine": "arm64",
+  "torch": "2.9.1"
+ },
+ "results": [
+  {
+   "shape": [
+    64,
+    256,
+    64
+   ],
+   "data": "normal",
+   "mode": "bf16",
+   "variant": "default",
+   "max_rel_err_over_sum_abs": 0.001979812973346838,
+   "ratio_fp32_rn_any_order": 0.5048523233081309,
+   "ratio_tensorcore_block8_trunc": 0.5041138736811385,
+   "ratio_tensorcore_block4_trunc": 0.5033775761991213,
+   "ratio_bf16_partials_splitk4": 0.2527901557260903,
+   "ratio_fp16_accumulator": 0.014394440815932179,
+   "ratio_fp8_13bit_accumulator": 0.2521255494550266
+  },
+  {
+   "shape": [
+    64,
+    256,
+    64
+   ],
+   "data": "normal",
+   "mode": "fp16",
+   "variant": "default",
+   "max_rel_err_over_sum_abs": 0.0002807314325855139,
+   "ratio_fp32_rn_any_order": 0.557507233535595,
+   "ratio_tensorcore_block8_trunc": 0.5512400686173962,
+   "ratio_tensorcore_block4_trunc": 0.5451121999038924,
+   "ratio_bf16_partials_splitk4": 0.06379521051226018,
+   "ratio_fp16_accumulator": 0.0021002273710355123,
+   "ratio_fp8_13bit_accumulator": 0.06349832450263461
+  },
+  {
+   "shape": [
+    64,
+    256,
+    64
+   ],
+   "data": "normal",
+   "mode": "fp32",
+   "variant": "default",
+   "max_rel_err_over_sum_abs": 3.6966631692739216e-07,
+   "ratio_fp32_rn_any_order": 0.024226267635341185,
+   "ratio_tensorcore_block8_trunc": 0.01761905685868984,
+   "ratio_tensorcore_block4_trunc": 0.013843503588975247,
+   "ratio_bf16_partials_splitk4": 9.453610333176033e-05,
+   "ratio_fp16_accumulator": 2.77706807205777e-06,
+   "ratio_fp8_13bit_accumulator": 9.404153539721622e-05
+  },
+  {
+   "shape": [
+    64,
+    256,
+    64
+   ],
+   "data": "positive",
+   "mode": "bf16",
+   "variant": "default",
+   "max_rel_err_over_sum_abs": 0.0038514560049262053,
+   "ratio_fp32_rn_any_order": 0.9821213106402903,
+   "ratio_tensorcore_block8_trunc": 0.9806847576484149,
+   "ratio_tensorcore_block4_trunc": 0.97925239136094,
+   "ratio_bf16_partials_splitk4": 0.49176875612225673,
+   "ratio_fp16_accumulator": 0.0280024205641795,
+   "ratio_fp8_13bit_accumulator": 0.4904758553038159
+  },
+  {
+   "shape": [
+    64,
+    256,
+    64
+   ],
+   "data": "positive",
+   "mode": "fp16",
+   "variant": "default",
+   "max_rel_err_over_sum_abs": 0.0004758909456800738,
+   "ratio_fp32_rn_any_order": 0.9450763747658321,
+   "ratio_tensorcore_block8_trunc": 0.9344523879461657,
+   "ratio_tensorcore_block4_trunc": 0.9240645335822465,
+   "ratio_bf16_partials_splitk4": 0.10814450943711487,
+   "ratio_fp16_accumulator": 0.003560268191346236,
+   "ratio_fp8_13bit_accumulator": 0.10764123353894176
+  },
+  {
+   "shape": [
+    64,
+    256,
+    64
+   ],
+   "data": "positive",
+   "mode": "fp32",
+   "variant": "default",
+   "max_rel_err_over_sum_abs": 7.942930852950143e-07,
+   "ratio_fp32_rn_any_order": 0.05205439604343898,
+   "ratio_tensorcore_block8_trunc": 0.03785764185549477,
+   "ratio_tensorcore_block4_trunc": 0.029745201749445532,
+   "ratio_bf16_partials_splitk4": 0.00020312744155670762,
+   "ratio_fp16_accumulator": 5.96701908186646e-06,
+   "ratio_fp8_13bit_accumulator": 0.00020206477538283979
+  },
+  {
+   "shape": [
+    64,
+    4096,
+    64
+   ],
+   "data": "normal",
+   "mode": "bf16",
+   "variant": "default",
+   "max_rel_err_over_sum_abs": 0.0006933966365760415,
+   "ratio_fp32_rn_any_order": 0.16702821787882313,
+   "ratio_tensorcore_block8_trunc": 0.1634093308709643,
+   "ratio_tensorcore_block4_trunc": 0.15994362017122626,
+   "ratio_bf16_partials_splitk4": 0.08788838531138331,
+   "ratio_fp16_accumulator": 0.00010810169099133638,
+   "ratio_fp8_13bit_accumulator": 0.010057663761095714
+  },
+  {
+   "shape": [
+    64,
+    4096,
+    64
+   ],
+   "data": "normal",
+   "mode": "fp16",
+   "variant": "default",
+   "max_rel_err_over_sum_abs": 9.176490374423494e-05,
+   "ratio_fp32_rn_any_order": 0.1252641951879009,
+   "ratio_tensorcore_block8_trunc": 0.11133884988730416,
+   "ratio_tensorcore_block4_trunc": 0.10019892431484105,
+   "ratio_bf16_partials_splitk4": 0.020584397614900333,
+   "ratio_fp16_accumulator": 1.4362825761463428e-05,
+   "ratio_fp8_13bit_accumulator": 0.0014052232338036081
+  },
+  {
+   "shape": [
+    64,
+    4096,
+    64
+   ],
+   "data": "normal",
+   "mode": "fp32",
+   "variant": "default",
+   "max_rel_err_over_sum_abs": 3.079496395640212e-07,
+   "ratio_fp32_rn_any_order": 0.0012612077926915913,
+   "ratio_tensorcore_block8_trunc": 0.0009172002258925858,
+   "ratio_tensorcore_block4_trunc": 0.0007206242529391274,
+   "ratio_bf16_partials_splitk4": 7.761287639387514e-05,
+   "ratio_fp16_accumulator": 4.822677010536002e-08,
+   "ratio_fp8_13bit_accumulator": 4.753570296361261e-06
+  },
+  {
+   "shape": [
+    64,
+    4096,
+    64
+   ],
+   "data": "positive",
+   "mode": "bf16",
+   "variant": "default",
+   "max_rel_err_over_sum_abs": 0.0035979268865139564,
+   "ratio_fp32_rn_any_order": 0.8666833442980292,
+   "ratio_tensorcore_block8_trunc": 0.8479055046345347,
+   "ratio_tensorcore_block4_trunc": 0.8299224729183157,
+   "ratio_bf16_partials_splitk4": 0.45603910928322827,
+   "ratio_fp16_accumulator": 0.0005609227965337834,
+   "ratio_fp8_13bit_accumulator": 0.05218764694367669
+  },
+  {
+   "shape": [
+    64,
+    4096,
+    64
+   ],
+   "data": "positive",
+   "mode": "fp16",
+   "variant": "default",
+   "max_rel_err_over_sum_abs": 0.0004747326838980262,
+   "ratio_fp32_rn_any_order": 0.6480365058042619,
+   "ratio_tensorcore_block8_trunc": 0.5759957115678882,
+   "ratio_tensorcore_block4_trunc": 0.518364890309909,
+   "ratio_bf16_partials_splitk4": 0.10649045471003057,
+   "ratio_fp16_accumulator": 7.430403720690018e-05,
+   "ratio_fp8_13bit_accumulator": 0.00726972262858567
+  },
+  {
+   "shape": [
+    64,
+    4096,
+    64
+   ],
+   "data": "positive",
+   "mode": "fp32",
+   "variant": "default",
+   "max_rel_err_over_sum_abs": 3.470128371602897e-07,
+   "ratio_fp32_rn_any_order": 0.0014211911240103567,
+   "ratio_tensorcore_block8_trunc": 0.001033546436624018,
+   "ratio_tensorcore_block4_trunc": 0.000812034938222207,
+   "ratio_bf16_partials_splitk4": 8.745801578381233e-05,
+   "ratio_fp16_accumulator": 5.434430235096552e-08,
+   "ratio_fp8_13bit_accumulator": 5.3565573822932406e-06
+  },
+  {
+   "shape": [
+    16,
+    16384,
+    16
+   ],
+   "data": "normal",
+   "mode": "bf16",
+   "variant": "default",
+   "max_rel_err_over_sum_abs": 0.0001960840362126866,
+   "ratio_fp32_rn_any_order": 0.04012273015201056,
+   "ratio_tensorcore_block8_trunc": 0.03731256935181842,
+   "ratio_tensorcore_block4_trunc": 0.03486944684573896,
+   "ratio_bf16_partials_splitk4": 0.02428561709473243,
+   "ratio_fp16_accumulator": 6.567296295308545e-08,
+   "ratio_fp8_13bit_accumulator": 0.0006751312074692584
+  },
+  {
+   "shape": [
+    16,
+    16384,
+    16
+   ],
+   "data": "normal",
+   "mode": "fp16",
+   "variant": "default",
+   "max_rel_err_over_sum_abs": 2.3643883214722953e-05,
+   "ratio_fp32_rn_any_order": 0.0161303854348417,
+   "ratio_tensorcore_block8_trunc": 0.012901737052454355,
+   "ratio_tensorcore_block4_trunc": 0.010749361023034414,
+   "ratio_bf16_partials_splitk4": 0.005093554583434922,
+   "ratio_fp16_accumulator": 7.94593169052076e-09,
+   "ratio_fp8_13bit_accumulator": 8.265794458554454e-05
+  },
+  {
+   "shape": [
+    16,
+    16384,
+    16
+   ],
+   "data": "normal",
+   "mode": "fp32",
+   "variant": "default",
+   "max_rel_err_over_sum_abs": 5.505707888912748e-08,
+   "ratio_fp32_rn_any_order": 5.635092640379097e-05,
+   "ratio_tensorcore_block8_trunc": 4.097499526924408e-05,
+   "ratio_tensorcore_block4_trunc": 3.218873972628709e-05,
+   "ratio_bf16_partials_splitk4": 1.326160955907984e-05,
+   "ratio_fp16_accumulator": 1.8511911472359192e-11,
+   "ratio_fp8_13bit_accumulator": 1.929003191009505e-07
+  },
+  {
+   "shape": [
+    16,
+    16384,
+    16
+   ],
+   "data": "positive",
+   "mode": "bf16",
+   "variant": "default",
+   "max_rel_err_over_sum_abs": 0.003194268883787826,
+   "ratio_fp32_rn_any_order": 0.653611537851906,
+   "ratio_tensorcore_block8_trunc": 0.6078331594796983,
+   "ratio_tensorcore_block4_trunc": 0.5680339471053336,
+   "ratio_bf16_partials_splitk4": 0.39562012547082825,
+   "ratio_fp16_accumulator": 1.069832639713987e-06,
+   "ratio_fp8_13bit_accumulator": 0.010998093726273606
+  },
+  {
+   "shape": [
+    16,
+    16384,
+    16
+   ],
+   "data": "positive",
+   "mode": "fp16",
+   "variant": "default",
+   "max_rel_err_over_sum_abs": 0.00041447603018569075,
+   "ratio_fp32_rn_any_order": 0.28276480896484646,
+   "ratio_tensorcore_block8_trunc": 0.22616677249831252,
+   "ratio_tensorcore_block4_trunc": 0.18843573381743695,
+   "ratio_bf16_partials_splitk4": 0.08928974416358255,
+   "ratio_fp16_accumulator": 1.3929176494844695e-07,
+   "ratio_fp8_13bit_accumulator": 0.001448989424621752
+  },
+  {
+   "shape": [
+    16,
+    16384,
+    16
+   ],
+   "data": "positive",
+   "mode": "fp32",
+   "variant": "default",
+   "max_rel_err_over_sum_abs": 9.264712004511657e-07,
+   "ratio_fp32_rn_any_order": 0.0009482433773319076,
+   "ratio_tensorcore_block8_trunc": 0.0006895053973354562,
+   "ratio_tensorcore_block4_trunc": 0.0005416549685695818,
+   "ratio_bf16_partials_splitk4": 0.00022315930260044468,
+   "ratio_fp16_accumulator": 3.1150858691540955e-10,
+   "ratio_fp8_13bit_accumulator": 3.24602383218996e-06
+  }
+ ]
+}
