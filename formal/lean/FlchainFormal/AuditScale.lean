@@ -865,7 +865,11 @@ recomputes with its own library (relative error `η`), so both the worker's valu
 verifier's reference carry error.  `weighted_honest_passes` bounds the gap between the honest
 worker's value `a` and the verifier's sum, in terms of what the verifier can compute
 (`Σ|t'|`): the verifier accepts when `(1-η)·|a - Σt'| ≤ (η_w + η)·Σ|t'|`.  `row_sum_pass`
-covers the check that recomputed probabilities of one row sum to 1. -/
+covers the check that recomputed probabilities of one row sum to 1 when the committed `lse` is
+exact; `row_sum_pass_rounded` covers a rounded committed `lse` (for example stored in fp32),
+whose exact weights sum to within `κ` of 1.  The registered row-sum tolerance uses the bound
+`η·(1+κ) + κ`, and `η_w` in `weighted_honest_passes` must include the committed-`lse`
+rounding error. -/
 
 theorem two_sided {a b x e₁ e₂ : Rat} (h₁ : rabs (a - x) ≤ e₁) (h₂ : rabs (b - x) ≤ e₂) :
     rabs (a - b) ≤ e₁ + e₂ := by
@@ -936,6 +940,24 @@ theorem row_sum_pass {η : Rat} (L : List (Rat × Rat)) (hpos : ∀ p ∈ L, 0 �
     rabs (lsum (L.map Prod.snd) - 1) ≤ η := by
   have h := perturbed_sum L hL
   rw [lsum_rabs_of_nonneg L hpos, hsum] at h
+  grind
+
+/-- Row-sum check with a rounded committed statistic: the exact weights `exp(s_j - lse)` built
+from the committed (rounded) `lse` sum to within `κ` of 1, and the verifier's recomputed
+weights carry relative error `η`. -/
+theorem row_sum_pass_rounded {η κ : Rat} (hη : 0 ≤ η) (L : List (Rat × Rat))
+    (hpos : ∀ p ∈ L, 0 ≤ p.1) (hsum : rabs (lsum (L.map Prod.fst) - 1) ≤ κ)
+    (hL : ∀ p ∈ L, rabs (p.2 - p.1) ≤ η * rabs p.1) :
+    rabs (lsum (L.map Prod.snd) - 1) ≤ η * (1 + κ) + κ := by
+  have h := perturbed_sum L hL
+  rw [lsum_rabs_of_nonneg L hpos] at h
+  have hS : lsum (L.map Prod.fst) ≤ 1 + κ := by
+    have := le_rabs (lsum (L.map Prod.fst) - 1); grind
+  have hm := Rat.mul_le_mul_of_nonneg_left hS hη
+  have t := rabs_add_le (lsum (L.map Prod.snd) - lsum (L.map Prod.fst)) (lsum (L.map Prod.fst) - 1)
+  have e : lsum (L.map Prod.snd) - lsum (L.map Prod.fst) + (lsum (L.map Prod.fst) - 1)
+      = lsum (L.map Prod.snd) - 1 := by grind
+  rw [e] at t
   grind
 
 /-! ## 8. Communication at trillion scale (arithmetic only)
@@ -1905,6 +1927,7 @@ theorem drift_attained {τ : Rat} (hτ : 0 ≤ τ) (θ0 : Rat) (k : Nat) :
 #print axioms trajectory_is_committed
 #print axioms weighted_honest_passes
 #print axioms row_sum_pass
+#print axioms row_sum_pass_rounded
 #print axioms honest_cover
 #print axioms old_epoch_over_300TB
 #print axioms epoch_expected_bounds
