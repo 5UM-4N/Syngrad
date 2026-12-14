@@ -8,6 +8,19 @@ Version tags use the `vX.Y.Z` format.
 
 ### Formal models
 
+- Add `formal/lean/FlchainFormal/ZkAudit.lean`, a design study (no runtime,
+  wire or protocol change) for proving the drawn step of the sampled audit
+  with a sumcheck-based succinct proof instead of opening single elements.
+  It proves that field checks over a large prime or a product of coprime
+  moduli imply the integer identities, that per-row and per-column
+  power-of-two exponents make floating-point dot products exact integer dot
+  products, that two non-negative range-checked slacks per output are
+  equivalent to the `AuditScale` tolerance (and an honest worker can always
+  produce them), round-by-round soundness `n·d/|F|` with a reference-size
+  bound below 2^-100, that one wrong value per step is caught with
+  probability at least (1-ε)/16 per audit against at most 2/n today, and
+  that one honest challenger suffices. Polynomial commitment binding,
+  Fiat-Shamir and the univariate root bound are premises.
 - Add `formal/lean/FlchainFormal/AuditScale.lean`, a design study (no runtime,
   wire or protocol change) for a sampled element-level trace audit. It proves
   detection bounds (derived from an explicit finite sampling model),
