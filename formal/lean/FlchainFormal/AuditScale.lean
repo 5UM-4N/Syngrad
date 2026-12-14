@@ -22,8 +22,11 @@ Everything below is proved in core Lean 4 (no Mathlib, no `sorry`, no new axiom)
    savings assumption `saving ≤ c · min(1, X+Φ)`, the unchanged on-chain collateral makes any
    deviation unprofitable whenever the true cost is at most `9/16 · λ` times the declared cost.
 3. Honest workers pass (`rounded_error`, `order_independent`, `honest_passes`,
-   `nonlinear_honest_passes`): in the standard model of IEEE-754 rounding, any summation order
-   stays within the verifier's tolerance.
+   `nonlinear_honest_passes`): in the standard model of IEEE-754 rounding without underflow,
+   any summation order stays within the verifier's tolerance.  With underflow (gradual or
+   flush-to-zero) each operation may add an absolute error; `rounded_error_underflow`,
+   `honest_passes_underflow` and `nonlinear_honest_passes_underflow` give the tolerance with
+   that allowance, and the verifier must use it.
 4. Binding (`climb_binding`, `proof_verifies`, `opening_is_committed`): with an injective node
    hash (the symbolic stand-in for collision resistance) an opening that verifies is the
    committed value.
@@ -317,8 +320,13 @@ output (matmul entry, sum, gradient partial) is a sum of exact products of store
 hardware may add the terms in any order (any binary tree), may round each product
 (`t(1+δ)`, `|δ| ≤ u`; a fused multiply-add is `δ = 0`) and each partial sum
 (`(a+b)(1+δ)`), and finally rounds to the storage format (`|δ_o| ≤ u_o`).  This is the
-standard model of IEEE-754 arithmetic.  The verifier recomputes the exact sum in rational
-arithmetic and accepts if the claimed value is within the tolerance below. -/
+standard model of IEEE-754 arithmetic, which holds only while no result underflows (or
+overflows).  The verifier recomputes the exact sum in rational arithmetic and accepts if the
+claimed value is within the tolerance below.  `RoundedU` at the end of this section adds an
+absolute error per operation, which covers gradual underflow and flush-to-zero; the
+tolerance the protocol registers must be `tolU`, not `tol`, whenever underflow can occur.
+Overflow is not modelled: an overflowed result is infinite or NaN, which makes the run
+invalid whether or not it is audited. -/
 
 /-- Absolute value on rationals. -/
 def rabs (x : Rat) : Rat := if 0 ≤ x then x else -x
@@ -538,6 +546,168 @@ theorem nonlinear_honest_passes {a b f ν ν' : Rat} (hν : 0 ≤ ν) (hν' : 0 
   have m2 := Rat.mul_le_mul_of_nonneg_left hf (by grind : 0 ≤ ν + ν')
   grind
 
+theorem rabs_sub_comm (a b : Rat) : rabs (a - b) = rabs (b - a) := by
+  unfold rabs; split <;> split <;> grind
+
+/-- Number of rounded operations in a summation tree (one per product, one per addition). -/
+def SumTree.ops : SumTree → Nat
+  | .leaf _ => 1
+  | .node l r => l.ops + r.ops + 1
+
+theorem SumTree.ops_succ : ∀ e : SumTree, e.ops + 1 = 2 * e.terms.length
+  | .leaf _ => by simp [SumTree.ops, SumTree.terms]
+  | .node l r => by
+      have := SumTree.ops_succ l; have := SumTree.ops_succ r
+      simp only [SumTree.ops, SumTree.terms, List.length_append]; omega
+
+/-- Rounding with underflow: every operation may also add an absolute error `|ε| ≤ η` (gradual
+underflow gives `η` = half the smallest subnormal; flush-to-zero gives the smallest normal).
+`Rounded` is the special case `η = 0`, valid only when no intermediate result underflows. -/
+inductive RoundedU (u η : Rat) : SumTree → Rat → Prop
+  | leaf (t δ ε : Rat) : rabs δ ≤ u → rabs ε ≤ η → RoundedU u η (.leaf t) (t * (1 + δ) + ε)
+  | node {l r : SumTree} {a b : Rat} (δ ε : Rat) :
+      RoundedU u η l a → RoundedU u η r b → rabs δ ≤ u → rabs ε ≤ η →
+      RoundedU u η (.node l r) ((a + b) * (1 + δ) + ε)
+
+/-- **Rounding error with underflow.** -/
+theorem rounded_error_underflow {u η : Rat} (hu : 0 ≤ u) (hη : 0 ≤ η) {e : SumTree} {v : Rat}
+    (h : RoundedU u η e v) :
+    rabs (v - e.exact) ≤ ((1 + u) ^ e.height - 1) * e.absSum + (1 + u) ^ e.height * e.ops * η := by
+  induction h with
+  | leaf t δ ε hδ hε =>
+      have := rabs_mul_le (t := t) hδ
+      have e1 : (1 + u) ^ SumTree.height (.leaf t) = 1 + u := by
+        simp only [SumTree.height]; rw [Rat.pow_succ, Rat.pow_zero]; grind
+      rw [e1]; simp only [SumTree.exact, SumTree.absSum, SumTree.ops]
+      have t1 := rabs_add_le (t * δ) ε
+      have : t * (1 + δ) + ε - t = t * δ + ε := by grind
+      rw [this]
+      have : (0:Rat) ≤ u * η := Rat.mul_nonneg hu hη
+      have : (1 + u) * ((1 : Nat) : Rat) * η = η + u * η := by simp; grind
+      grind
+  | @node l r a b δ ε _ _ hδ hε ihl ihr =>
+      simp only [SumTree.exact, SumTree.absSum, SumTree.height, SumTree.ops]
+      have hx : (1 : Rat) ≤ 1 + u := by grind
+      have gl := pow_mono_ge1' hx (Nat.le_max_left l.height r.height)
+      have gr := pow_mono_ge1' hx (Nat.le_max_right l.height r.height)
+      have g1l := one_le_pow hx l.height
+      have g1r := one_le_pow hx r.height
+      generalize hG : (1 + u) ^ max l.height r.height = G at gl gr
+      generalize hGl : (1 + u) ^ l.height = Gl at gl g1l ihl
+      generalize hGr : (1 + u) ^ r.height = Gr at gr g1r ihr
+      have hSl := SumTree.absSum_nonneg l
+      have hSr := SumTree.absSum_nonneg r
+      have hkl : (0 : Rat) ≤ (l.ops : Rat) := by
+        have := (Rat.natCast_le_natCast (a := 0) (b := l.ops)).mpr (Nat.zero_le _); grind
+      have hkr : (0 : Rat) ≤ (r.ops : Rat) := by
+        have := (Rat.natCast_le_natCast (a := 0) (b := r.ops)).mpr (Nat.zero_le _); grind
+      have hklη := Rat.mul_nonneg hkl hη
+      have hkrη := Rat.mul_nonneg hkr hη
+      have el := mul_le_mul_r (by grind : Gl - 1 ≤ G - 1) hSl
+      have er := mul_le_mul_r (by grind : Gr - 1 ≤ G - 1) hSr
+      have fl := mul_le_mul_r gl hklη
+      have fr := mul_le_mul_r gr hkrη
+      have ihl' : rabs (a - l.exact) ≤ (G - 1) * l.absSum + G * (l.ops * η) := by
+        have : Gl * l.ops * η = Gl * (l.ops * η) := by grind
+        grind
+      have ihr' : rabs (b - r.exact) ≤ (G - 1) * r.absSum + G * (r.ops * η) := by
+        have : Gr * r.ops * η = Gr * (r.ops * η) := by grind
+        grind
+      have hxl := SumTree.rabs_exact_le l
+      have hxr := SumTree.rabs_exact_le r
+      have t1 := rabs_add_le (a - l.exact) (b - r.exact)
+      have hab : rabs (a + b) ≤ G * (l.absSum + r.absSum) + G * (l.ops * η + r.ops * η) := by
+        have := rabs_add_le l.exact r.exact
+        have t2 := rabs_add_le (l.exact + r.exact) ((a - l.exact) + (b - r.exact))
+        have e : a + b = (l.exact + r.exact) + ((a - l.exact) + (b - r.exact)) := by grind
+        rw [e]; grind
+      have hm := rabs_mul_le (t := a + b) hδ
+      have hm2 := mul_le_mul_r hab hu
+      have t3 := rabs_add_le ((a - l.exact) + (b - r.exact)) ((a + b) * δ)
+      have t4 := rabs_add_le (((a - l.exact) + (b - r.exact)) + (a + b) * δ) ε
+      have e2 : (a + b) * (1 + δ) + ε - (l.exact + r.exact)
+          = (((a - l.exact) + (b - r.exact)) + (a + b) * δ) + ε := by grind
+      have hG1 : (1 : Rat) ≤ G := by grind
+      have hug := mul_le_mul_r hx (by grind : (0:Rat) ≤ G)
+      have hGη := mul_le_mul_r (by grind : (1:Rat) ≤ (1 + u) * G) hη
+      rw [e2, Rat.pow_succ, hG]
+      have ec : (((l.ops + r.ops + 1 : Nat)) : Rat) = (l.ops : Rat) + (r.ops : Rat) + 1 := by
+        simp
+      rw [ec]
+      have : G * (1 + u) * ((l.ops : Rat) + r.ops + 1) * η
+          = (1 + u) * G * (l.ops * η + r.ops * η) + (1 + u) * G * η := by grind
+      rw [this]
+      grind
+
+/-- Tolerance with underflow allowances `η` (internal) and `η_o` (storage). -/
+def tolU (u uo η ηo : Rat) (n : Nat) (S : Rat) : Rat :=
+  tol u uo n S + (1 + u) ^ n * (2 * n) * η * (1 + uo) + ηo
+
+/-- **Honest values pass, underflow included.** -/
+theorem honest_passes_underflow {u uo η ηo δo εo : Rat} (hu : 0 ≤ u) (hη : 0 ≤ η)
+    (huo : rabs δo ≤ uo) (hεo : rabs εo ≤ ηo) {e : SumTree} {v : Rat} (h : RoundedU u η e v) :
+    rabs (v * (1 + δo) + εo - e.exact) ≤ tolU u uo η ηo e.terms.length e.absSum := by
+  have h1 := rounded_error_underflow hu hη h
+  have hx : (1 : Rat) ≤ 1 + u := by grind
+  have hpow := pow_mono_ge1' hx (SumTree.height_le_length e)
+  have g1 := one_le_pow hx e.height
+  generalize hGh : (1 + u) ^ e.height = Gh at hpow g1 h1
+  generalize hG : (1 + u) ^ e.terms.length = G at hpow
+  have hS := SumTree.absSum_nonneg e
+  have hn : (e.ops : Rat) ≤ 2 * (e.terms.length : Rat) := by
+    have := SumTree.ops_succ e
+    have : e.ops ≤ 2 * e.terms.length := by omega
+    have := (Rat.natCast_le_natCast (a := e.ops) (b := 2 * e.terms.length)).mpr this
+    simp at this; grind
+  have hk : (0 : Rat) ≤ (e.ops : Rat) := by
+    have := (Rat.natCast_le_natCast (a := 0) (b := e.ops)).mpr (Nat.zero_le _); grind
+  have hA : Gh * e.ops * η ≤ G * (2 * e.terms.length) * η := by
+    have a1 := mul_le_mul_r hpow (Rat.mul_nonneg hk hη)
+    have a2 := Rat.mul_le_mul_of_nonneg_left (mul_le_mul_r hn hη) (by grind : (0:Rat) ≤ G)
+    have : Gh * e.ops * η = Gh * (e.ops * η) := by grind
+    have : G * (2 * e.terms.length) * η = G * (2 * e.terms.length * η) := by grind
+    grind
+  have h2 := mul_le_mul_r (by grind : Gh - 1 ≤ G - 1) hS
+  generalize hE : G * (2 * (e.terms.length : Rat)) * η = E at hA
+  have hE0 : 0 ≤ E := by
+    rw [← hE]
+    have : (0:Rat) ≤ (e.terms.length : Rat) := by
+      have := (Rat.natCast_le_natCast (a := 0) (b := e.terms.length)).mpr (Nat.zero_le _); grind
+    exact Rat.mul_nonneg (Rat.mul_nonneg (by grind) (by grind)) hη
+  have herr : rabs (v - e.exact) ≤ (G - 1) * e.absSum + E := by grind
+  have hv : rabs v ≤ G * e.absSum + E := by
+    have := rabs_add_le e.exact (v - e.exact)
+    have := SumTree.rabs_exact_le e
+    have ev : v = e.exact + (v - e.exact) := by grind
+    rw [ev]; grind
+  have huo0 : 0 ≤ uo := by have := rabs_nonneg δo; grind
+  have hm := rabs_mul_le (t := v) huo
+  have hm2 := mul_le_mul_r hv huo0
+  have t := rabs_add_le (v - e.exact) (v * δo)
+  have t2 := rabs_add_le ((v - e.exact) + v * δo) εo
+  have e3 : v * (1 + δo) + εo - e.exact = ((v - e.exact) + v * δo) + εo := by grind
+  unfold tolU tol; rw [hG, hE, e3]
+  grind
+
+/-- **Non-linear elements with absolute library error** (`η`, `η'`, e.g. near underflow): the
+check `(1-ν')|a-b| ≤ (ν+ν')(|b|+η') + (1-ν')(η+η')` never fails an honest worker. -/
+theorem nonlinear_honest_passes_underflow {a b f ν ν' η η' : Rat} (hν : 0 ≤ ν) (hν' : 0 ≤ ν')
+    (hν1 : ν' ≤ 1) (ha : rabs (a - f) ≤ ν * rabs f + η) (hb : rabs (b - f) ≤ ν' * rabs f + η') :
+    (1 - ν') * rabs (a - b) ≤ (ν + ν') * (rabs b + η') + (1 - ν') * (η + η') := by
+  have t1 := rabs_add_le (a - f) (f - b)
+  rw [rabs_sub_comm f b] at t1
+  have hf : (1 - ν') * rabs f ≤ rabs b + η' := by
+    have t2 := rabs_add_le b (f - b)
+    rw [rabs_sub_comm f b] at t2
+    have ef : b + (f - b) = f := by grind
+    rw [ef] at t2; grind
+  have e1 : a - f + (f - b) = a - b := by grind
+  rw [e1] at t1
+  have h1 : rabs (a - b) ≤ (ν + ν') * rabs f + (η + η') := by grind
+  have m1 := Rat.mul_le_mul_of_nonneg_left h1 (by grind : 0 ≤ 1 - ν')
+  have m2 := Rat.mul_le_mul_of_nonneg_left hf (by grind : 0 ≤ ν + ν')
+  grind
+
 
 /-! ## 5. Openings are bound to the commitment (Merkle)
 
@@ -679,9 +849,6 @@ verifier's reference carry error.  `weighted_honest_passes` bounds the gap betwe
 worker's value `a` and the verifier's sum, in terms of what the verifier can compute
 (`Σ|t'|`): the verifier accepts when `(1-η)·|a - Σt'| ≤ (η_w + η)·Σ|t'|`.  `row_sum_pass`
 covers the check that recomputed probabilities of one row sum to 1. -/
-
-theorem rabs_sub_comm (a b : Rat) : rabs (a - b) = rabs (b - a) := by
-  unfold rabs; split <;> split <;> grind
 
 theorem two_sided {a b x e₁ e₂ : Rat} (h₁ : rabs (a - x) ≤ e₁) (h₂ : rabs (b - x) ≤ e₂) :
     rabs (a - b) ≤ e₁ + e₂ := by
@@ -874,6 +1041,8 @@ theorem hashing_compare :
 #print axioms rounded_error
 #print axioms honest_passes
 #print axioms nonlinear_honest_passes
+#print axioms honest_passes_underflow
+#print axioms nonlinear_honest_passes_underflow
 #print axioms opening_is_committed
 #print axioms trajectory_is_committed
 #print axioms weighted_honest_passes
