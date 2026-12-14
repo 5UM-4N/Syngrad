@@ -12,7 +12,9 @@ Version tags use the `vX.Y.Z` format.
   counterexamples for the proposed distributed path-MoE design (expert-group
   non-interference, per-group collateral, routing-check margin rule, reward
   split dust, epoch-barrier liveness, audit traffic and trillion-scale
-  arithmetic). Proof-only; no runtime, protocol or client change.
+  arithmetic), plus corrected rules with proofs: a 2ε-margin routing check,
+  a per-group bond threshold, and an epoch deadline release for the
+  barrier. Proof-only; no runtime, protocol or client change.
 
 ## [v0.5.0] - 2026-12-12
 
