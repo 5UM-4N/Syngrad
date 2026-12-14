@@ -8,6 +8,13 @@ Version tags use the `vX.Y.Z` format.
 
 ### Formal models
 
+- Add `formal/lean/FlchainFormal/Bandwidth.lean` and ADR 0091 for members on
+  slow home links: quorum finalization of a group's round (a late member loses
+  only its own reward; releases keep the ADR 0090 stall penalty; an honest
+  quorum cannot be released; rounds land at least as often as under the
+  all-replica rule), error-feedback compression of pseudo-gradients (no
+  accumulated drift, auditable as sites) and bandwidth-tier deadlines.
+  Design only; no runtime, protocol or client change.
 - Add `formal/lean/FlchainFormal/MoE.lean`: machine-checked properties and
   counterexamples for the proposed distributed path-MoE design (expert-group
   non-interference, per-group collateral, routing-check margin rule, reward
