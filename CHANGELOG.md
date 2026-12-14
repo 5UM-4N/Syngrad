@@ -6,6 +6,17 @@ Version tags use the `vX.Y.Z` format.
 
 ## [Unreleased]
 
+### Formal models
+
+- Add `formal/lean/FlchainFormal/AuditScale.lean`, a design study (no runtime,
+  wire or protocol change) for a sampled element-level trace audit. It proves
+  detection bounds, deterrence under the unchanged collateral rule when true
+  cost is at most 9/16 of the margin times declared cost, that honest
+  floating-point results always pass the tolerance check, Merkle opening
+  binding under an injective node hash, and the traffic arithmetic for the
+  trillion-parameter reference configuration (about 5.6 TB per epoch expected,
+  under 38 TB worst case, versus over 300 TB for full step re-execution).
+
 ## [v0.5.0] - 2026-12-12
 
 ### Testnet candidate scope
