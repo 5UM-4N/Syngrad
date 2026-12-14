@@ -15,7 +15,9 @@ Version tags use the `vX.Y.Z` format.
   floating-point results always pass the tolerance check, Merkle opening
   binding under an injective node hash, and the traffic arithmetic for the
   trillion-parameter reference configuration (about 5.6 TB per epoch expected,
-  under 38 TB worst case, versus over 300 TB for full step re-execution).
+  under 38 TB at the expected audit count with worst-case site sizes, under
+  152 TB if every commitment were audited, versus over 300 TB for full step
+  re-execution at the expected audit count).
 
 ## [v0.5.0] - 2026-12-12
 

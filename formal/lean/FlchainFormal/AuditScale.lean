@@ -27,7 +27,9 @@ Everything below is proved in core Lean 4 (no Mathlib, no `sorry`, no new axiom)
    hash (the symbolic stand-in for collision resistance) an opening that verifies is the
    committed value.
 5. Communication (`old_epoch_over_300TB`, `new_epoch_expected_under_5_6TB`,
-   `new_epoch_worst_under_38TB`): arithmetic on the reference configuration.
+   `new_epoch_worst_sites_under_38TB`, `new_epoch_all_audited_under_152TB`): arithmetic on the
+   reference configuration. The first three use the expected audit count (25% of
+   commitments); only the last bounds traffic over the audit draw as well.
 
 What is *assumed* rather than proved is listed in the design document: the savings model,
 unpredictable audit randomness, collision resistance, at least 4 honest members of 7, the
@@ -641,8 +643,13 @@ def memberBytesExpected : Nat :=
 def memberBytesWorst : Nat :=
   traceSitesPerMember * siteBytesMax + coordSitesPerMember * coordSiteBytes
 
-/-- Per epoch, all audits, whole committee. -/
+/-- Per epoch, whole committee, at the *expected* audit count (`auditBps / 10000` of all
+commitments). This is not a bound over the audit count: see `epochBytesAllAudited`. -/
 def epochBytes (perMember : Nat) : Nat := groups * replicas * auditBps * (7 * perMember) / 10000
+
+/-- Per epoch, whole committee, if every commitment were audited (the largest possible
+audit count). -/
+def epochBytesAllAudited (perMember : Nat) : Nat := groups * replicas * (7 * perMember)
 
 /-- Today's re-execution audit: `36` bytes per group parameter per member. -/
 def epochBytesOld : Nat := epochBytes (36 * groupParams)
@@ -663,8 +670,15 @@ theorem old_epoch_over_300TB : 300 * 10 ^ 12 < epochBytesOld := by decide
 theorem new_epoch_expected_under_5_6TB : epochBytes memberBytesExpected < 56 * 10 ^ 11 := by
   decide
 
-/-- **New scheme, worst case: under 38 TB per epoch.** -/
-theorem new_epoch_worst_under_38TB : epochBytes memberBytesWorst < 38 * 10 ^ 12 := by decide
+/-- **New scheme, expected audit count with worst-case site sizes: under 38 TB per epoch.**
+This fixes the audit count at its expectation; it is not a worst case over the audit draw. -/
+theorem new_epoch_worst_sites_under_38TB : epochBytes memberBytesWorst < 38 * 10 ^ 12 := by
+  decide
+
+/-- **New scheme, every commitment audited, worst-case site sizes: under 152 TB per epoch.**
+This is the bound over both the audit draw and the site draw. -/
+theorem new_epoch_all_audited_under_152TB :
+    epochBytesAllAudited memberBytesWorst < 152 * 10 ^ 12 := by decide
 
 theorem expected_ratio : 56 * epochBytes memberBytesExpected < epochBytesOld := by decide
 
@@ -684,6 +698,7 @@ theorem member_bytes_compare : memberBytesExpected < 128 * 10 ^ 6 ∧
 #print axioms opening_is_committed
 #print axioms old_epoch_over_300TB
 #print axioms new_epoch_expected_under_5_6TB
-#print axioms new_epoch_worst_under_38TB
+#print axioms new_epoch_worst_sites_under_38TB
+#print axioms new_epoch_all_audited_under_152TB
 
 end FlchainFormal.AuditScale
