@@ -36,6 +36,7 @@ The build prints one `#print axioms` line per headline theorem. Only
 | `Alignment.lean` | `alignment_bps` and the robust outlier statistic |
 | `Selection.lean` | Audit selection arithmetic, entropy grinding, committee capture and challenge |
 | `AuditScale.lean` | Design study, not current runtime: a sampled element-level trace audit whose cost does not grow with group size; detection bounds derived from an explicit sampling model, deterrence under the unchanged collateral rule with the savings bound derived from an explicit cost model (and a counterexample when its tensor premise fails), bounds on shifts inside the tolerance, floating-point tolerance that never fails honest work, Merkle binding (also for whole optimizer-state trajectories), two-sided tolerances for checks against committed softmax statistics, and trillion-parameter traffic arithmetic for four trace layouts |
+| `MoE.lean` | Proposed distributed path-MoE design: expert-group non-interference, per-group collateral, routing-check margin rule, reward split dust, epoch-barrier liveness, audit traffic and trillion-scale arithmetic; corrected rules for routing (2ε margin), per-group bond threshold (pool servability, forced-release counterexample) and epoch deadline release (multi-epoch carry, batched crank) and its stall penalty (ADR 0090) |
 
 The Python checks in `fl/tests/test_spec54_math.py` compare the 13 shared
 constants with runtime sources, exercise all 451 supported step counts,
