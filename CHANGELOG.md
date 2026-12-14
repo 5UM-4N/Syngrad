@@ -13,8 +13,11 @@ Version tags use the `vX.Y.Z` format.
   non-interference, per-group collateral, routing-check margin rule, reward
   split dust, epoch-barrier liveness, audit traffic and trillion-scale
   arithmetic), plus corrected rules with proofs: a 2ε-margin routing check,
-  a per-group bond threshold, and an epoch deadline release for the
-  barrier. Proof-only; no runtime, protocol or client change.
+  a per-group bond threshold (with when a worker pool can serve a group and
+  how forced release affects honest pay), and an epoch deadline release for
+  the barrier (multi-epoch carry, batched crank, which reading of invariant 3
+  it keeps). Replicated groups are covered under order-independent
+  aggregation. Proof-only; no runtime, protocol or client change.
 
 ## [v0.5.0] - 2026-12-12
 

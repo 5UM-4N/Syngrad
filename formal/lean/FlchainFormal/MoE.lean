@@ -22,14 +22,34 @@ counterexamples found, with their guarantees:
 * 11, routing check: PASS iff no group beats the claimed one by more than
   `2ε` (exact arithmetic). Never fails an honest worker; `2ε` is the least
   safe margin; misroutes by more than `4ε` are caught, and `4ε` is tight.
+  A passed record's group is within `4ε` of the best group's score; nothing
+  here bounds the record's effect on training beyond that score gap.
 * 12, bond: a worker may serve group `g` only with a bond at least
   `max(MinWorkerBond, bondThreshold … R_g C_g)`; the threshold is exact,
   monotone, equals today's rule on today's tasks, and keeps fabrication
-  strictly unprofitable when rounds can be released.
+  strictly unprofitable when rounds can be released. Every group has a
+  finite feasible threshold; whether some worker holds it depends on the
+  pool (`servable_iff`, `break_group_unservable_min_pool`). Honest work pays
+  only while the release probability `ρ` is bounded
+  (`honest_profitable_iff`); a participant who can force a release makes the
+  rest of its group work unpaid (`break_forced_release_honest_loses`).
 * 13, barrier: after the epoch deadline anyone may crank, which releases
   the still-open groups. The barrier then completes for any number of
   groups; terminal states are never undone; released groups keep their
-  parameters; expected landed groups are at least `(1 - p) G`.
+  parameters, over any number of epochs, and are not carried into the next
+  epoch's expectation set (as `complete_epoch_barrier` carries only
+  finalized shards). The epoch advances only with no expected group open
+  (`advance_needs_terminal`) but possibly with an expected group not
+  finalized (`break_release_advances_unfinalized`): which of the two is
+  invariant 3 is the ADR decision. `crankBatches_complete` gives the same
+  liveness with at most `B` groups touched per crank. Expected landed
+  groups are at least `(1 - p) G` for an assumed per-group release bound
+  `p`; without release the expected landed fraction equals the on-time
+  probability (`expected_landed_no_release`), the same yardstick.
+
+Section 1 covers one job per group; `trainAllR_perm` and
+`trainAllR_replica_perm` extend it to several replicas aggregated inside
+the group by an order-independent rule.
 -/
 
 namespace FlchainFormal.MoE
@@ -161,6 +181,58 @@ theorem break_coupled_updates_order_dependent :
     coupled 1 (coupled 0 (fun _ => 1)) 0 = 2 ∧ coupled 0 (coupled 1 (fun _ => 1)) 0 = 3 := by
   decide
 
+section Replicas
+variable {α β δ : Type}
+
+/-- One group's run with replicas: each replica runs `step` on its own data from the
+same start, and `agg` combines the replica results (MAD/median aggregation in the
+design). -/
+def stepR (step : Nat → β → α → δ → α) (agg : Nat → List α → α) :
+    Nat → β → α → List δ → α :=
+  fun g b x ds => agg g (ds.map (step g b x))
+
+/-- **Order independence with replicas.**  Several replicas per group, aggregated
+inside the group: two orderings of the groups' jobs give the same epoch result
+(one job per group, each job carrying all of that group's replicas). -/
+theorem trainAllR_perm (step : Nat → β → α → δ → α) (agg : Nat → List α → α) (b : β)
+    (θ : Nat → α) (js js' : List (Nat × List δ)) (hp : js.Perm js')
+    (hnd : (js.map Prod.fst).Nodup) :
+    trainAll (stepR step agg) b θ js = trainAll (stepR step agg) b θ js' :=
+  trainAll_perm _ b θ js js' hp hnd
+
+/-- **Replica order does not matter** when the aggregation rule ignores order
+(a median or MAD computed on sorted values does): a group's result is the same for
+any order of its replicas. -/
+theorem stepR_replica_perm (step : Nat → β → α → δ → α) (agg : Nat → List α → α)
+    (hagg : ∀ g (l l' : List α), l.Perm l' → agg g l = agg g l')
+    (g : Nat) (b : β) (x : α) {ds ds' : List δ} (hp : ds.Perm ds') :
+    stepR step agg g b x ds = stepR step agg g b x ds' :=
+  hagg g _ _ (hp.map _)
+
+/-- Whole epoch: replacing every job's replica list by a permutation of it leaves
+the epoch result unchanged. -/
+theorem trainAllR_replica_perm (step : Nat → β → α → δ → α) (agg : Nat → List α → α)
+    (hagg : ∀ g (l l' : List α), l.Perm l' → agg g l = agg g l') (b : β) (θ : Nat → α)
+    (f : Nat × List δ → List δ) :
+    ∀ js : List (Nat × List δ), (∀ j ∈ js, (f j).Perm j.2) →
+      trainAll (stepR step agg) b θ (js.map fun j => (j.1, f j)) =
+        trainAll (stepR step agg) b θ js
+  | [], _ => rfl
+  | (g, ds) :: js, h => by
+    simp only [List.map_cons, trainAll]
+    rw [trainAllR_replica_perm step agg hagg b θ f js (fun j hj => h j (by simp [hj]))]
+    unfold trainGroup
+    rw [stepR_replica_perm step agg hagg g b _ (h (g, ds) (by simp))]
+
+end Replicas
+
+/-- BREAK: an aggregation that depends on replica order (here "take the first
+replica") makes the group's result depend on the order the replicas arrive in. -/
+theorem break_order_dependent_aggregation :
+    stepR (fun _ _ (_ : Nat) (d : Nat) => d) (fun _ l => l.headD 0) 0 () 0 [1, 2] ≠
+      stepR (fun _ _ (_ : Nat) (d : Nat) => d) (fun _ l => l.headD 0) 0 () 0 [2, 1] := by
+  decide
+
 /-! ## 2. Per-group collateral deters every fabrication pattern
 
 Model: `Collateral.lean` §3 (finite joint audit distribution `Ω`, any
@@ -188,9 +260,12 @@ theorem groupCommitment_well (P m : Nat) (hP0 : 0 < P) (e : GroupEcon) (hc : e.c
   ⟨collateralNat_sufficient P m e.R e.C hP0, hc, hR⟩
 
 /-- **Per-group deterrence.** For any multiset of group commitments, any set
-of them fabricated, any joint audit distribution with marginal `P`, and any
-non-negative extra bond loss, the expected total payoff is strictly below
-honest work on all of them. -/
+of them fully fabricated, any joint audit distribution with marginal `P`, and
+any non-negative extra bond loss, the expected total payoff is strictly below
+honest work on all of them. "Fabricated" is the `Collateral.lean` notion: an
+audited fabrication is always caught. Partial deviation, caught only with
+the probability that a sampled site lands on it, is the subject of the
+sampled audit (`AuditScale.lean`, PR #219), not of this theorem. -/
 theorem per_group_any_fabrication_strictly_loses (P m : Nat) (hP0 : 0 < P) (hP : P ≤ 10000)
     (hm : 100 ≤ m) (Ω : List World) (hW : 0 < totalWeight Ω)
     (hmarg : ∀ i, 10000 * auditWeight i Ω = P * totalWeight Ω)
@@ -732,13 +807,43 @@ theorem eligible_bond_inequality (bond R C : Nat) (h : EligibleBond bond R C) :
     BondInequality bond auditProbabilityBps auditFailureSlashBps marginX100 R C :=
   (bondThreshold_le_iff _ _ _ _ _ _ (by decide) (by decide)).mp h.2
 
-/-- **No group is unservable for lack of bond.** For every group there is a
+/-- **Every group has a feasible bond threshold.** For every group there is a
 finite bond that makes it eligible: the larger of the minimum and its
-threshold. -/
+threshold. This says nothing about whether any worker holds that bond; see
+`servable_iff`. -/
 theorem eligible_exists (R C : Nat) :
     EligibleBond (max minWorkerBond
       (bondThreshold auditProbabilityBps auditFailureSlashBps marginX100 R C)) R C :=
   ⟨Nat.le_max_left _ _, Nat.le_max_right _ _⟩
+
+/-- **Who can serve a group.**  A group has an eligible worker in a pool exactly when
+some worker's bond reaches `max(MinWorkerBond, threshold)`.  `eligible_exists` only
+says this number is finite; whether anyone holds it depends on the pool. -/
+theorem servable_iff (bonds : List Nat) (R C : Nat) :
+    (∃ b ∈ bonds, EligibleBond b R C) ↔
+      ∃ b ∈ bonds, max minWorkerBond
+        (bondThreshold auditProbabilityBps auditFailureSlashBps marginX100 R C) ≤ b := by
+  constructor
+  · rintro ⟨b, hb, h1, h2⟩; exact ⟨b, hb, Nat.max_le.mpr ⟨h1, h2⟩⟩
+  · rintro ⟨b, hb, h⟩; exact ⟨b, hb, (Nat.max_le.mp h).1, (Nat.max_le.mp h).2⟩
+
+/-- Workers holding the network minimum serve every group whose declared cost and
+reward stay within today's task (`C ≤ 125`, `R ≤ 166`). -/
+theorem minBond_serves_iff (R C : Nat) :
+    EligibleBond minWorkerBond R C ↔ C ≤ 125 ∧ R ≤ 166 := by
+  unfold EligibleBond
+  rw [← runtime_bondThreshold_le_minBond_iff]
+  exact ⟨fun h => h.2, fun h => ⟨Nat.le_refl _, h⟩⟩
+
+/-- BREAK: "every group has someone who can take it" is false in general.  A pool in
+which every worker holds the network minimum cannot serve a group whose declared cost
+is `126`; such a group needs a worker who posts a larger bond. -/
+theorem break_group_unservable_min_pool (n : Nat) :
+    ¬ ∃ b ∈ List.replicate n minWorkerBond, EligibleBond b 0 126 := by
+  rintro ⟨b, hb, h⟩
+  rw [List.eq_of_mem_replicate hb] at h
+  have := (minBond_serves_iff 0 126).mp h
+  omega
 
 /-! ### Participation: honest work pays, with release risk priced in
 
@@ -776,6 +881,26 @@ theorem honest_profitable (ρ R C c : Nat) (hc : c ≤ C)
     (hR : 10000 * C < (10000 - ρ) * R) : 0 < honestPayoffRel ρ R c := by
   unfold honestPayoffRel
   have : 10000 * c ≤ 10000 * C := Nat.mul_le_mul_left _ hc
+  omega
+
+/-- **Exact participation condition.**  Honest work in a group pays exactly when
+`(1 - ρ)·R > c` (in bps): the bound on the release probability `ρ` is a real
+premise, not a technicality. -/
+theorem honest_profitable_iff (ρ R c : Nat) :
+    0 < honestPayoffRel ρ R c ↔ 10000 * c < (10000 - ρ) * R := by
+  unfold honestPayoffRel
+  omega
+
+/-- BREAK: if a participant can keep its group's round open until the deadline (for
+example when finalization needs every replica), it can force a release; the honest
+members of that group then bear their cost and are paid nothing, whatever the reward.
+Fabrication stays unprofitable (`release_robust_fabrication_loses`); what fails is the
+participation guarantee `honest_profitable`, which needs `ρ` bounded by something the
+attacker does not control. -/
+theorem break_forced_release_honest_loses (R c : Nat) (hc : 0 < c) :
+    honestPayoffRel 10000 R c < 0 := by
+  unfold honestPayoffRel
+  simp
   omega
 
 /-! ### Deterrence when rounds can be released
@@ -1171,6 +1296,154 @@ theorem mergeEpoch_finalized (step : Nat → β → α → δ → α) (b : β) (
 
 end Merge
 
+/-! ### Across epochs: what the deadline release carries forward
+
+`complete_epoch_barrier` in the aggregation pallet hands the shards with a finalized
+round (`progress`) forward as the next epoch's expectation set, and the spec-45
+dead-shard release drops a closed shard from the current expectation set.  The model
+below does the same with the deadline release: an epoch may advance once no expected
+group is open; the finalized groups' runs are written and those groups are expected
+next epoch; a released group writes nothing and is not expected next epoch (it
+re-registers if it opens a round there). -/
+
+/-- The barrier may advance: no expected group is still open. -/
+def CanAdvance (E : List Nat) (s : Nat → GStatus) : Prop := ∀ g ∈ E, s g ≠ .isOpen
+
+/-- The next epoch's expectation set: the expected groups that finalized. -/
+def nextExpected (E : List Nat) (s : Nat → GStatus) : List Nat :=
+  E.filter (fun g => s g = .finalized)
+
+theorem mem_nextExpected (E : List Nat) (s : Nat → GStatus) (g : Nat) :
+    g ∈ nextExpected E s ↔ g ∈ E ∧ s g = .finalized := by
+  simp [nextExpected]
+
+/-- A released group is not expected next epoch, so it cannot hold the next barrier
+unless it opens a new round there. -/
+theorem released_not_carried (E : List Nat) (s : Nat → GStatus) (g : Nat)
+    (h : s g = .released) : g ∉ nextExpected E s := by
+  rw [mem_nextExpected]; intro ⟨_, hf⟩; rw [h] at hf; cases hf
+
+/-- After a crank past the deadline the epoch may advance, whatever the expected set. -/
+theorem crank_can_advance (D t : Nat) (E : List Nat) (s : Nat → GStatus) (ht : D < t) :
+    CanAdvance E (crank D t s) := by
+  intro g _ h
+  simp only [crank] at h
+  by_cases ho : s g = .isOpen
+  · simp [ht, ho] at h
+  · simp [ho] at h
+
+/-- **Reading 1 of invariant 3 holds.**  "The epoch advances only once every expected
+group has a terminal answer": with the release rule no epoch ever advances while an
+expected group is open (`CanAdvance`), and a terminal answer is never undone
+(`runSteps_terminal`). -/
+theorem advance_needs_terminal (E : List Nat) (s : Nat → GStatus) (h : CanAdvance E s)
+    (g : Nat) (hg : g ∈ E) : s g = .finalized ∨ s g = .released := by
+  have := h g hg
+  cases hs : s g with
+  | isOpen => exact absurd hs this
+  | finalized => exact Or.inl rfl
+  | released => exact Or.inr rfl
+
+/-- BREAK, **reading 2 of invariant 3 fails.**  "The epoch advances only once every
+expected group has finalized": a crank past the deadline lets an epoch advance with an
+expected group that never finalized.  Whether invariant 3 means reading 1 or reading 2
+is the ADR decision; the model proves what each reading gives. -/
+theorem break_release_advances_unfinalized :
+    CanAdvance [0] (crank 0 1 fun _ => .isOpen) ∧
+      crank 0 1 (fun _ => .isOpen) 0 ≠ .finalized := by
+  refine ⟨crank_can_advance 0 1 [0] _ (by decide), ?_⟩
+  simp [crank]
+
+section Epochs
+variable {α β δ : Type}
+
+/-- One epoch's record: final round statuses and the jobs filed. -/
+structure EpochRec (δ : Type) where
+  s : Nat → GStatus
+  js : List (Nat × δ)
+
+/-- Run several epochs, writing each epoch's finalized jobs. -/
+def runEpochs (step : Nat → β → α → δ → α) (b : β) : (Nat → α) → List (EpochRec δ) → Nat → α
+  | θ, [] => θ
+  | θ, e :: es => runEpochs step b (mergeEpoch step b θ e.s e.js) es
+
+/-- **No update without finalization, over any number of epochs.**  A group that did
+not finalize in any epoch (open or released every time) ends with the parameters it
+started with: a released round never brings its update into the aggregate. -/
+theorem runEpochs_untouched (step : Nat → β → α → δ → α) (b : β) (g : Nat) :
+    ∀ (es : List (EpochRec δ)) (θ : Nat → α), (∀ e ∈ es, e.s g ≠ .finalized) →
+      runEpochs step b θ es g = θ g
+  | [], _, _ => rfl
+  | e :: es, θ, h => by
+    simp only [runEpochs]
+    rw [runEpochs_untouched step b g es _ (fun e' he' => h e' (by simp [he'])),
+      mergeEpoch_not_finalized step b θ e.s e.js g (h e (by simp))]
+
+/-- A group released in one epoch keeps its parameters through that epoch, so its next
+run starts from the last finalized state. -/
+theorem released_epoch_keeps (step : Nat → β → α → δ → α) (b : β) (θ : Nat → α)
+    (e : EpochRec δ) (g : Nat) (h : e.s g = .released) :
+    mergeEpoch step b θ e.s e.js g = θ g :=
+  mergeEpoch_not_finalized step b θ e.s e.js g (by rw [h]; decide)
+
+end Epochs
+
+/-! ### A crank with bounded work per block
+
+`crank` touches every group, `O(G)` work in one extrinsic.  `crankRange` releases only
+the open groups in `[lo, hi)`; running it on consecutive ranges of `B` groups completes
+the barrier after `⌈G/B⌉` cranks, each touching at most `B` groups. -/
+
+def crankRange (D t lo hi : Nat) (s : Nat → GStatus) : Nat → GStatus :=
+  fun g => if lo ≤ g ∧ g < hi ∧ D < t ∧ s g = .isOpen then .released else s g
+
+/-- A range crank changes only groups inside its range, and only open ones. -/
+theorem crankRange_touches (D t lo hi : Nat) (s : Nat → GStatus) (g : Nat)
+    (h : crankRange D t lo hi s g ≠ s g) : lo ≤ g ∧ g < hi ∧ s g = .isOpen := by
+  simp only [crankRange] at h
+  by_cases hc : lo ≤ g ∧ g < hi ∧ D < t ∧ s g = .isOpen
+  · exact ⟨hc.1, hc.2.1, hc.2.2.2⟩
+  · simp [hc] at h
+
+/-- `n` range cranks of width `B`, covering groups `[0, n·B)`. -/
+def crankBatches (D t B : Nat) : Nat → (Nat → GStatus) → Nat → GStatus
+  | 0, s => s
+  | n + 1, s => crankRange D t (n * B) ((n + 1) * B) (crankBatches D t B n s)
+
+theorem crankRange_not_open (D t lo hi : Nat) (s : Nat → GStatus) (g : Nat)
+    (h : s g ≠ .isOpen) : crankRange D t lo hi s g ≠ .isOpen := by
+  simp [crankRange, h]
+
+theorem crankBatches_cover (D t B : Nat) (ht : D < t) :
+    ∀ n (s : Nat → GStatus) g, g < n * B → crankBatches D t B n s g ≠ .isOpen
+  | 0, s, g, hg => by simp at hg
+  | n + 1, s, g, hg => by
+    simp only [crankBatches]
+    by_cases hlo : g < n * B
+    · exact crankRange_not_open D t _ _ _ g (crankBatches_cover D t B ht n s g hlo)
+    · have hin : n * B ≤ g ∧ g < (n + 1) * B := ⟨by omega, hg⟩
+      intro hopen
+      simp only [crankRange] at hopen
+      by_cases ho : crankBatches D t B n s g = .isOpen
+      · simp [hin.1, hin.2, ht, ho] at hopen
+      · simp [ho] at hopen
+
+/-- **Liveness with bounded work.**  After the deadline, `n` range cranks of width `B`
+with `G ≤ n·B` complete the barrier; each touched at most `B` groups
+(`crankRange_touches`). -/
+theorem crankBatches_complete (D t B n G : Nat) (s : Nat → GStatus) (ht : D < t)
+    (hG : G ≤ n * B) : BarrierComplete G (crankBatches D t B n s) :=
+  fun g hg => crankBatches_cover D t B ht n s g (by omega)
+
+/-- Range cranks never undo a finalized round. -/
+theorem crankBatches_preserves_finalized (D t B : Nat) (g : Nat) :
+    ∀ n (s : Nat → GStatus), s g = .finalized → crankBatches D t B n s g = .finalized
+  | 0, _, h => h
+  | n + 1, s, h => by
+    simp only [crankBatches, crankRange]
+    rw [crankBatches_preserves_finalized D t B g n s h]
+    simp
+
 /-! ### Progress does not shrink with the number of groups
 
 Reuse `World` with `a g = true` meaning "group `g` was released this
@@ -1235,8 +1508,12 @@ theorem expect_const_sub (G : Nat) :
 /-- **Expected progress is a fixed fraction, for any number of groups.**
 If each group's round is released with probability at most `p` (bps),
 then the expected number of groups whose update lands this epoch is at
-least `(1 - p) * G`. Compare the barrier without release, whose on-time
-probability `∏ (1 - p_g)` shrinks with `G` (`barrier_sixty_four`). -/
+least `(1 - p) * G`. `p` is an input, not derived. The same quantity
+without release is `G` times the on-time probability
+(`expected_landed_no_release`), which shrinks with `G`
+(`barrier_sixty_four`: 52 % for 64 groups at 1 % each). The probability that
+every group lands is the same under both rules
+(`all_land_unchanged_by_release`). -/
 theorem expected_finalized_ge (G p : Nat) (Ω : List World)
     (h : ∀ g, g < G → 10000 * auditWeight g Ω ≤ p * totalWeight Ω) :
     ((10000 - (p : Int)) * G) * (totalWeight Ω : Int)
@@ -1252,6 +1529,39 @@ theorem expected_finalized_ge (G p : Nat) (Ω : List World)
     rw [Int.sub_mul, Int.sub_mul, Int.mul_assoc, Int.mul_assoc, Int.mul_left_comm (p : Int)]
   rw [e1, Int.mul_sub]
   omega
+
+/-- Number of groups that land this epoch without a release rule: all `G` when no
+group is stuck, none otherwise (the barrier holds every group's update). -/
+def landedNoRelease (G : Nat) (a : Nat → Bool) : Int := if anyStuck a G then 0 else G
+
+/-- **Same yardstick for both rules.**  Without release, the expected number of groups
+that land this epoch is `G` times the probability that no group is stuck, so the
+expected landed fraction equals the on-time probability (about 52 % for 64 groups
+at 1 % each, `barrier_sixty_four_groups_one_percent`).  With release it is at least
+`(1 - p)·G` (`expected_finalized_ge`). -/
+theorem expected_landed_no_release (G : Nat) :
+    ∀ Ω : List World, expect (landedNoRelease G) Ω =
+      (G : Int) * ((totalWeight Ω : Int) - (stallWeight G Ω : Int))
+  | [] => by simp [expect, totalWeight, stallWeight]
+  | (w, a) :: rest => by
+    simp only [expect, totalWeight, stallWeight, expected_landed_no_release G rest,
+      landedNoRelease, Int.natCast_add]
+    cases anyStuck a G <;> simp <;> grind
+
+/-- The probability that every group lands is the same with or without the release
+rule: a release lands nothing, so it does not turn a stuck group into a landed one.
+What release changes is that the other groups still land. -/
+theorem all_land_unchanged_by_release (D t G : Nat) (s : Nat → GStatus) :
+    (∀ g, g < G → crank D t s g = .finalized) ↔ (∀ g, g < G → s g = .finalized) := by
+  constructor
+  · intro h g hg
+    have := h g hg
+    simp only [crank] at this
+    by_cases hc : D < t ∧ s g = .isOpen
+    · simp [hc] at this
+    · simp [hc] at this; exact this
+  · intro h g hg
+    exact crank_preserves_finalized D t s g (h g hg)
 
 end FlchainFormal.MoE
 
@@ -1338,4 +1648,23 @@ open FlchainFormal.MoE
 #print axioms sumAW_le
 #print axioms expect_const_sub
 #print axioms expected_finalized_ge
+#print axioms trainAllR_perm
+#print axioms trainAllR_replica_perm
+#print axioms break_order_dependent_aggregation
+#print axioms servable_iff
+#print axioms minBond_serves_iff
+#print axioms break_group_unservable_min_pool
+#print axioms honest_profitable_iff
+#print axioms break_forced_release_honest_loses
+#print axioms released_not_carried
+#print axioms crank_can_advance
+#print axioms advance_needs_terminal
+#print axioms break_release_advances_unfinalized
+#print axioms runEpochs_untouched
+#print axioms released_epoch_keeps
+#print axioms crankRange_touches
+#print axioms crankBatches_complete
+#print axioms crankBatches_preserves_finalized
+#print axioms expected_landed_no_release
+#print axioms all_land_unchanged_by_release
 end Axioms
