@@ -16,6 +16,20 @@ are hypotheses, never conclusions.
 
 Theorems whose name starts with `break_` are machine-checked
 counterexamples to a property one might want.
+
+Sections 11 to 13 give the corrected rules for the three problems those
+counterexamples found, with their guarantees:
+* 11, routing check: PASS iff no group beats the claimed one by more than
+  `2ε` (exact arithmetic). Never fails an honest worker; `2ε` is the least
+  safe margin; misroutes by more than `4ε` are caught, and `4ε` is tight.
+* 12, bond: a worker may serve group `g` only with a bond at least
+  `max(MinWorkerBond, bondThreshold … R_g C_g)`; the threshold is exact,
+  monotone, equals today's rule on today's tasks, and keeps fabrication
+  strictly unprofitable when rounds can be released.
+* 13, barrier: after the epoch deadline anyone may crank, which releases
+  the still-open groups. The barrier then completes for any number of
+  groups; terminal states are never undone; released groups keep their
+  parameters; expected landed groups are at least `(1 - p) G`.
 -/
 
 namespace FlchainFormal.MoE
@@ -519,6 +533,726 @@ theorem design_memory_arithmetic :
     10 ^ 9 + 16 * (2 * 10 ^ 8) = 42 * 10 ^ 8 ∧ 10 ^ 9 + 2 * 10 ^ 8 = 12 * 10 ^ 8 := by
   decide
 
+/-! ## 11. Fix 1: the routing check with a `2ε` margin -/
+
+/-- Two score vectors over groups `h < G` differ by at most `ε` each. -/
+def ScoresClose (G : Nat) (ε : Int) (s t : Nat → Int) : Prop :=
+  ∀ h, h < G → s h ≤ t h + ε ∧ t h ≤ s h + ε
+
+/-- An honest worker files a record under a top-scoring group of its own
+scores (ties broken in any way). -/
+def HonestRoute (G : Nat) (sw : Nat → Int) (g : Nat) : Prop :=
+  g < G ∧ ∀ h, h < G → sw h ≤ sw g
+
+/-- The verifier's check with margin `δ`: PASS iff no group beats the filed
+group `g` by more than `δ` on the verifier's own scores. -/
+def RoutePassWith (G : Nat) (δ : Int) (sv : Nat → Int) (g : Nat) : Prop :=
+  ∀ h, h < G → sv h ≤ sv g + δ
+
+/-- The corrected rule: margin `2ε`. -/
+def RoutePass (G : Nat) (ε : Int) (sv : Nat → Int) (g : Nat) : Prop :=
+  RoutePassWith G (2 * ε) sv g
+
+instance (G : Nat) (δ : Int) (sv : Nat → Int) (g : Nat) :
+    Decidable (RoutePassWith G δ sv g) :=
+  inferInstanceAs (Decidable (∀ h, h < G → sv h ≤ sv g + δ))
+
+/-- **No false FAIL.** An honest worker passes every verifier whose scores
+are within `ε` of its own, whatever the number of groups. -/
+theorem route_pass_of_honest (G : Nat) (ε : Int) (sw sv : Nat → Int) (g : Nat)
+    (hclose : ScoresClose G ε sw sv) (hon : HonestRoute G sw g) : RoutePass G ε sv g := by
+  intro h hh
+  have h1 := hclose g hon.1
+  have h2 := hclose h hh
+  have h3 := hon.2 h hh
+  omega
+
+/-- **`2ε` is the least safe margin.** For any margin `δ < 2ε` there is an
+honest worker (two groups, a tie on its own scores) whom some verifier within
+`ε` fails. So the margin cannot be shrunk without wronging honest workers;
+with exact integer routing (`ε = 0`) the margin is `0`. -/
+theorem route_margin_least (ε δ : Int) (hε : 0 ≤ ε) (hδ : δ < 2 * ε) :
+    ∃ sw sv : Nat → Int, ScoresClose 2 ε sw sv ∧ HonestRoute 2 sw 0 ∧
+      ¬ RoutePassWith 2 δ sv 0 := by
+  refine ⟨fun _ => 0, fun h => if h = 0 then -ε else ε, ?_, ?_, ?_⟩
+  · intro h _
+    by_cases h0 : h = 0 <;> simp [h0] <;> omega
+  · exact ⟨by decide, fun h _ => Int.le_refl 0⟩
+  · intro hp
+    have := hp 1 (by decide)
+    simp at this
+    omega
+
+/-- **Clear misroutes are caught.** Let `s` be any score vector within `ε`
+of the verifier's (the worker's own honest computation, or any other
+machine's). If some group `h` beats the filed group `g` by more than `4ε`
+under `s`, the verifier FAILs the record. -/
+theorem route_fail_of_clear_misroute (G : Nat) (ε : Int) (s sv : Nat → Int) (g h : Nat)
+    (hg : g < G) (hh : h < G) (hclose : ScoresClose G ε s sv) (hmis : s g + 4 * ε < s h) :
+    ¬ RoutePass G ε sv g := by
+  intro hp
+  have h1 := hclose g hg
+  have h2 := hclose h hh
+  have h3 := hp h hh
+  omega
+
+/-- **`4ε` is the least detection gap.** A record whose filed group trails
+another by exactly `4ε` can pass. -/
+theorem route_detection_gap_least (ε : Int) (hε : 0 ≤ ε) :
+    ∃ s sv : Nat → Int, ScoresClose 2 ε s sv ∧ s 0 + 4 * ε = s 1 ∧ RoutePass 2 ε sv 0 := by
+  refine ⟨fun h => if h = 0 then 0 else 4 * ε, fun h => if h = 0 then ε else 3 * ε, ?_, ?_, ?_⟩
+  · intro h _
+    by_cases h0 : h = 0 <;> simp [h0] <;> omega
+  · simp
+  · intro h hh
+    by_cases h0 : h = 0 <;> simp [h0] <;> omega
+
+/-- **What PASS guarantees.** A record that passes is filed under a group
+within `4ε` of the best group, under every score vector within `ε` of the
+verifier's. The worker's freedom is confined to records whose top two groups
+are within `4ε`. -/
+theorem route_pass_near_optimal (G : Nat) (ε : Int) (s sv : Nat → Int) (g : Nat)
+    (hg : g < G) (hclose : ScoresClose G ε s sv) (hp : RoutePass G ε sv g) :
+    ∀ h, h < G → s h ≤ s g + 4 * ε := by
+  intro h hh
+  have h1 := hclose g hg
+  have h2 := hclose h hh
+  have h3 := hp h hh
+  omega
+
+/-- **Every committee member agrees on honest records.** Any number of
+verifiers, each within `ε` of the worker, all PASS an honest record; so the
+committee verdict on it is PASS whatever the vote rule. -/
+theorem route_committee_pass (G : Nat) (ε : Int) (sw : Nat → Int) (g : Nat)
+    (vs : List (Nat → Int)) (hclose : ∀ sv ∈ vs, ScoresClose G ε sw sv)
+    (hon : HonestRoute G sw g) : ∀ sv ∈ vs, RoutePass G ε sv g :=
+  fun sv hsv => route_pass_of_honest G ε sw sv g (hclose sv hsv) hon
+
+theorem int_mul_le_mul_iff_of_pos (c a b : Int) (hc : 0 < c) : c * a ≤ c * b ↔ a ≤ b := by
+  constructor
+  · intro h
+    exact Int.le_of_mul_le_mul_left h hc
+  · intro h
+    exact Int.mul_le_mul_of_nonneg_left h (Int.le_of_lt hc)
+
+/-- **Integer scores lose nothing.** Every finite IEEE float is a dyadic
+rational, so a finite set of scores and `ε` become integers after one common
+scaling by a power of two. The check is invariant under any positive
+scaling, so the integer model is exact for floats, provided the verifier
+evaluates the comparison exactly (not in floating point). -/
+theorem routePass_scale (G : Nat) (c δ : Int) (hc : 0 < c) (sv : Nat → Int) (g : Nat) :
+    RoutePassWith G (c * δ) (fun h => c * sv h) g ↔ RoutePassWith G δ sv g := by
+  unfold RoutePassWith
+  constructor
+  · intro hp h hh
+    have := hp h hh
+    rw [← Int.mul_add] at this
+    exact (int_mul_le_mul_iff_of_pos c _ _ hc).mp this
+  · intro hp h hh
+    rw [← Int.mul_add]
+    exact (int_mul_le_mul_iff_of_pos c _ _ hc).mpr (hp h hh)
+
+open FlchainFormal.Params FlchainFormal.Collateral
+
+/-! ## 12. Fix 2: a bond threshold per expert group -/
+
+/-- The least bond `B` for which the admission inequality
+`B * P * f * 100 >= required P m R C * 10^4` holds for a group with
+per-commitment reward `R` and declared cost `C` (ceiling division). -/
+def bondThreshold (P f m R C : Nat) : Nat :=
+  (required P m R C * 10000 + (P * f * 100 - 1)) / (P * f * 100)
+
+theorem bond_mul_eq (B P f : Nat) : B * P * f * 100 = P * f * 100 * B := by
+  rw [Nat.mul_comm (P * f * 100) B]
+  simp only [Nat.mul_assoc]
+
+theorem bondThreshold_sufficient (P f m R C : Nat) (hP : 0 < P) (hf : 0 < f) :
+    BondInequality (bondThreshold P f m R C) P f m R C := by
+  unfold BondInequality bondThreshold
+  rw [bond_mul_eq]
+  have hd : 0 < P * f * 100 := Nat.mul_pos (Nat.mul_pos hP hf) (by decide)
+  exact ceilDiv_sufficient _ _ hd
+
+theorem bondThreshold_least (B P f m R C : Nat) (hP : 0 < P) (hf : 0 < f)
+    (h : BondInequality B P f m R C) : bondThreshold P f m R C ≤ B := by
+  unfold BondInequality at h
+  rw [bond_mul_eq] at h
+  unfold bondThreshold
+  have hd : 0 < P * f * 100 := Nat.mul_pos (Nat.mul_pos hP hf) (by decide)
+  exact ceilDiv_least _ _ _ hd h
+
+theorem bondInequality_mono (B B' P f m R C : Nat) (hB : B ≤ B')
+    (h : BondInequality B P f m R C) : BondInequality B' P f m R C := by
+  unfold BondInequality at *
+  have : B * P * f * 100 ≤ B' * P * f * 100 :=
+    Nat.mul_le_mul_right 100 (Nat.mul_le_mul_right f (Nat.mul_le_mul_right P hB))
+  omega
+
+/-- **The threshold is exact.** A bond passes the admission inequality for a
+group iff it is at least that group's threshold. -/
+theorem bondThreshold_le_iff (B P f m R C : Nat) (hP : 0 < P) (hf : 0 < f) :
+    bondThreshold P f m R C ≤ B ↔ BondInequality B P f m R C :=
+  ⟨fun h => bondInequality_mono _ _ P f m R C h (bondThreshold_sufficient P f m R C hP hf),
+   bondThreshold_least B P f m R C hP hf⟩
+
+theorem required_mono (P m R R' C C' : Nat) (hR : R ≤ R') (hC : C ≤ C') :
+    required P m R C ≤ required P m R' C' := by
+  unfold required
+  apply Nat.mul_le_mul_left
+  have h1 : C * 10000 ≤ C' * 10000 := Nat.mul_le_mul_right _ hC
+  have h2 : R * (10000 - P) ≤ R' * (10000 - P) := Nat.mul_le_mul_right _ hR
+  omega
+
+/-- Bigger or better-paid groups never need a smaller bond. -/
+theorem bondThreshold_mono (P f m R R' C C' : Nat) (hR : R ≤ R') (hC : C ≤ C') :
+    bondThreshold P f m R C ≤ bondThreshold P f m R' C' := by
+  unfold bondThreshold
+  exact Nat.div_le_div_right
+    (Nat.add_le_add_right (Nat.mul_le_mul_right 10000 (required_mono P m R R' C C' hR hC)) _)
+
+/-- **Backward compatible.** At runtime constants a group needs no more than
+today's `MinWorkerBond` exactly when `C <= 125` and `R <= 166`, the range
+every existing task already lives in. -/
+theorem runtime_bondThreshold_le_minBond_iff (R C : Nat) :
+    bondThreshold auditProbabilityBps auditFailureSlashBps marginX100 R C ≤ minWorkerBond
+      ↔ C ≤ 125 ∧ R ≤ 166 := by
+  rw [bondThreshold_le_iff _ _ _ _ _ _ (by decide) (by decide)]
+  exact runtime_bond_inequality_iff R C
+
+/-- A worker may serve group `(R, C)` iff its bond covers both the network
+minimum and that group's threshold. -/
+def EligibleBond (bond R C : Nat) : Prop :=
+  minWorkerBond ≤ bond ∧
+    bondThreshold auditProbabilityBps auditFailureSlashBps marginX100 R C ≤ bond
+
+/-- **Every admitted (worker, group) edge satisfies S8 with the worker's own
+bond.** A worker serving several groups needs the largest threshold among
+them; each of its groups then passes. -/
+theorem eligible_bond_inequality (bond R C : Nat) (h : EligibleBond bond R C) :
+    BondInequality bond auditProbabilityBps auditFailureSlashBps marginX100 R C :=
+  (bondThreshold_le_iff _ _ _ _ _ _ (by decide) (by decide)).mp h.2
+
+/-- **No group is unservable for lack of bond.** For every group there is a
+finite bond that makes it eligible: the larger of the minimum and its
+threshold. -/
+theorem eligible_exists (R C : Nat) :
+    EligibleBond (max minWorkerBond
+      (bondThreshold auditProbabilityBps auditFailureSlashBps marginX100 R C)) R C :=
+  ⟨Nat.le_max_left _ _, Nat.le_max_right _ _⟩
+
+/-! ### Participation: honest work pays, with release risk priced in
+
+`ρ` (bps) bounds the probability that a group's round is released at the
+epoch deadline (section 13), in which case nobody in it is paid. -/
+
+/-- Expected honest payoff times `10_000`: paid `R` unless released. -/
+def honestPayoffRel (ρ R c : Nat) : Int := (((10000 - ρ) * R : Nat) : Int) - ((10000 * c : Nat) : Int)
+
+/-- The per-group reward floor: the least `R` with `(10^4 - ρ) * R > 10^4 * C`. -/
+def rewardFloor (ρ C : Nat) : Nat := 10000 * C / (10000 - ρ) + 1
+
+theorem rewardFloor_covers (ρ C : Nat) (hρ : ρ < 10000) :
+    10000 * C < (10000 - ρ) * rewardFloor ρ C := by
+  unfold rewardFloor
+  have hd : 0 < 10000 - ρ := by omega
+  have h1 := Nat.div_add_mod (10000 * C) (10000 - ρ)
+  have h2 := Nat.mod_lt (10000 * C) hd
+  rw [Nat.mul_add, Nat.mul_one]
+  omega
+
+theorem rewardFloor_least (ρ C R : Nat) (hρ : ρ < 10000) (h : 10000 * C < (10000 - ρ) * R) :
+    rewardFloor ρ C ≤ R := by
+  unfold rewardFloor
+  have hd : 0 < 10000 - ρ := by omega
+  have : 10000 * C / (10000 - ρ) < R := by
+    rw [Nat.div_lt_iff_lt_mul hd]
+    have := Nat.mul_comm (10000 - ρ) R
+    omega
+  omega
+
+/-- **Honest work is strictly profitable** for any worker whose true cost is
+at most the declared cost, once `R` clears the floor. -/
+theorem honest_profitable (ρ R C c : Nat) (hc : c ≤ C)
+    (hR : 10000 * C < (10000 - ρ) * R) : 0 < honestPayoffRel ρ R c := by
+  unfold honestPayoffRel
+  have : 10000 * c ≤ 10000 * C := Nat.mul_le_mul_left _ hc
+  omega
+
+/-! ### Deterrence when rounds can be released
+
+A world now carries two outcomes per commitment: `a i` (audited, and caught
+if fabricated) and `r i` (its group's round was released at the deadline).
+Any joint distribution, any correlation between audits, releases and
+commitments; even a worker who controls releases. The only hypothesis is the
+audit marginal `P`. Releases never cancel an audit or unlock collateral. -/
+
+abbrev World2 := Nat × (Nat → Bool) × (Nat → Bool)
+
+def totalWeight2 : List World2 → Nat
+  | [] => 0
+  | (w, _, _) :: rest => w + totalWeight2 rest
+
+def auditWeight2 (i : Nat) : List World2 → Nat
+  | [] => 0
+  | (w, a, _) :: rest => (if a i then w else 0) + auditWeight2 i rest
+
+def expect2 (f : (Nat → Bool) → (Nat → Bool) → Int) : List World2 → Int
+  | [] => 0
+  | (w, a, r) :: rest => (w : Int) * f a r + expect2 f rest
+
+/-- Realised payoff with release: honest is paid `R - c` unless released
+(then `-c`); a fabricator loses `K` if audited and is paid `R` only if
+neither audited nor released. -/
+def realizedRel (x : Commitment) (fab audited released : Bool) : Int :=
+  if fab then (if audited then -(x.K : Int) else if released then 0 else (x.R : Int))
+  else (if released then 0 else (x.R : Int)) - (x.c : Int)
+
+def realizedTotalRel (σ a r : Nat → Bool) : Nat → List Commitment → Int
+  | _, [] => 0
+  | i, x :: xs => realizedRel x (σ i) (a i) (r i) + realizedTotalRel σ a r (i + 1) xs
+
+theorem expect2_add (f g : (Nat → Bool) → (Nat → Bool) → Int) (Ω : List World2) :
+    expect2 (fun a r => f a r + g a r) Ω = expect2 f Ω + expect2 g Ω := by
+  induction Ω with
+  | nil => rfl
+  | cons hd tl ih =>
+    obtain ⟨w, a, r⟩ := hd
+    simp only [expect2, ih, Int.mul_add]
+    omega
+
+theorem expect2_mono (f g : (Nat → Bool) → (Nat → Bool) → Int) (h : ∀ a r, f a r ≤ g a r)
+    (Ω : List World2) : expect2 f Ω ≤ expect2 g Ω := by
+  induction Ω with
+  | nil => exact Int.le_refl _
+  | cons hd tl ih =>
+    obtain ⟨w, a, r⟩ := hd
+    have := Int.mul_le_mul_of_nonneg_left (h a r) (Int.natCast_nonneg w)
+    simp only [expect2]
+    omega
+
+/-- Expectation of the audit-dependent lower bound `[audited] K - c`. -/
+theorem expect2_lower (K c i : Nat) (Ω : List World2) :
+    expect2 (fun a _ => (if a i then (K : Int) else 0) - (c : Int)) Ω
+      = (auditWeight2 i Ω : Int) * K - (totalWeight2 Ω : Int) * c := by
+  induction Ω with
+  | nil => simp [expect2, auditWeight2, totalWeight2]
+  | cons hd tl ih =>
+    obtain ⟨w, a, r⟩ := hd
+    simp only [expect2, auditWeight2, totalWeight2, ih]
+    cases a i <;> simp only [Bool.false_eq_true, ↓reduceIte, Int.natCast_add] <;> grind
+
+/-- Pointwise: honest minus fabricated is at least `[audited] K - c`, in
+every world, released or not. -/
+theorem realizedRel_gap (x : Commitment) (a r : Bool) :
+    (if a then (x.K : Int) else 0) - (x.c : Int)
+      ≤ realizedRel x false a r - realizedRel x true a r := by
+  unfold realizedRel
+  cases a <;> cases r <;> simp <;> omega
+
+/-- With margin above 1 and a priced group, collateral beats the true cost:
+`P * K > 10^4 * c`. -/
+theorem collateral_beats_cost (P m R C K c : Nat) (hm : 100 < m) (hC : 0 < C) (hc : c ≤ C)
+    (hK : Sufficient P m R C K) : 10000 * c < P * K := by
+  unfold Sufficient required at hK
+  have hmax : C * 10000 ≤ max (C * 10000) (R * (10000 - P)) := Nat.le_max_left _ _
+  have h1 : m * (C * 10000) ≤ m * max (C * 10000) (R * (10000 - P)) := Nat.mul_le_mul_left _ hmax
+  have h2 : 100 * (C * 10000) < m * (C * 10000) :=
+    Nat.mul_lt_mul_of_pos_right hm (Nat.mul_pos hC (by decide))
+  have h3 : P * 100 * K = 100 * (P * K) := by
+    rw [Nat.mul_comm P 100, Nat.mul_assoc]
+  have h4 : 10000 * c ≤ C * 10000 := by rw [Nat.mul_comm]; exact Nat.mul_le_mul_right _ hc
+  omega
+
+/-- One fabricated commitment, any joint law of audits and releases:
+`10^4 * (E[honest] - E[fabricated]) >= W * (P K - 10^4 c) > 0`. -/
+theorem release_gap_single (P : Nat) (Ω : List World2) (i : Nat)
+    (hmarg : 10000 * auditWeight2 i Ω = P * totalWeight2 Ω) (x : Commitment) :
+    (totalWeight2 Ω : Int) * ((P : Int) * x.K - 10000 * x.c)
+      ≤ 10000 * (expect2 (fun a r => realizedRel x false (a i) (r i)) Ω
+          - expect2 (fun a r => realizedRel x true (a i) (r i)) Ω) := by
+  have hmono := expect2_mono (fun a _ => (if a i then (x.K : Int) else 0) - (x.c : Int))
+    (fun a r => realizedRel x false (a i) (r i)
+      + -realizedRel x true (a i) (r i))
+    (fun a r => by have := realizedRel_gap x (a i) (r i); omega) Ω
+  rw [expect2_lower, expect2_add] at hmono
+  have hneg : expect2 (fun a r => -realizedRel x true (a i) (r i)) Ω
+      = -expect2 (fun a r => realizedRel x true (a i) (r i)) Ω := by
+    clear hmono hmarg
+    induction Ω with
+    | nil => rfl
+    | cons hd tl ih =>
+      obtain ⟨w, a, r⟩ := hd
+      simp only [expect2, ih, Int.mul_neg]
+      omega
+  rw [hneg] at hmono
+  have hmI : 10000 * (auditWeight2 i Ω : Int) = (P : Int) * (totalWeight2 Ω : Int) := by
+    have := congrArg (fun n : Nat => (n : Int)) hmarg
+    simpa [Int.natCast_mul] using this
+  have e : (totalWeight2 Ω : Int) * ((P : Int) * x.K - 10000 * x.c)
+      = 10000 * ((auditWeight2 i Ω : Int) * x.K - (totalWeight2 Ω : Int) * x.c) := by
+    have h1 : 10000 * ((auditWeight2 i Ω : Int) * x.K) = (totalWeight2 Ω : Int) * ((P : Int) * x.K) := by
+      rw [← Int.mul_assoc, hmI, Int.mul_comm (P : Int), Int.mul_assoc]
+    have h2 : 10000 * ((totalWeight2 Ω : Int) * x.c) = (totalWeight2 Ω : Int) * (10000 * x.c) :=
+      Int.mul_left_comm _ _ _
+    rw [Int.mul_sub, Int.mul_sub, h1, h2]
+  rw [e]
+  exact Int.mul_le_mul_of_nonneg_left hmono (by decide)
+
+/-- Group commitments are priced (`C > 0`) and well collateralised. -/
+def GroupWell (P m : Nat) (x : Commitment) : Prop :=
+  Sufficient P m x.R x.C x.K ∧ x.c ≤ x.C ∧ 0 < x.C
+
+theorem realizedTotalRel_gap (P m : Nat) (hm : 100 < m) (Ω : List World2)
+    (hW : 0 < totalWeight2 Ω) (hmarg : ∀ i, 10000 * auditWeight2 i Ω = P * totalWeight2 Ω)
+    (σ : Nat → Bool) :
+    ∀ (xs : List Commitment) (i : Nat), (∀ x ∈ xs, GroupWell P m x) →
+      expect2 (fun a r => realizedTotalRel σ a r i xs) Ω
+        ≤ expect2 (fun a r => realizedTotalRel allHonest a r i xs) Ω ∧
+      ((∃ j, j < xs.length ∧ σ (i + j) = true) →
+        expect2 (fun a r => realizedTotalRel σ a r i xs) Ω
+          < expect2 (fun a r => realizedTotalRel allHonest a r i xs) Ω)
+  | [], i, _ => ⟨Int.le_refl _, fun ⟨j, hj, _⟩ => by simp at hj⟩
+  | x :: xs, i, hxs => by
+    have hx := hxs x (List.mem_cons_self ..)
+    have ih := realizedTotalRel_gap P m hm Ω hW hmarg σ xs (i + 1)
+      (fun y hy => hxs y (List.mem_cons_of_mem _ hy))
+    simp only [realizedTotalRel]
+    rw [expect2_add (fun a r => realizedRel x (σ i) (a i) (r i))
+        (fun a r => realizedTotalRel σ a r (i + 1) xs),
+      expect2_add (fun a r => realizedRel x (allHonest i) (a i) (r i))
+        (fun a r => realizedTotalRel allHonest a r (i + 1) xs)]
+    have hgap := release_gap_single P Ω i (hmarg i) x
+    have hcb := collateral_beats_cost P m x.R x.C x.K x.c hm hx.2.2 hx.2.1 hx.1
+    have hpos : 0 < (totalWeight2 Ω : Int) * ((P : Int) * x.K - 10000 * x.c) := by
+      apply Int.mul_pos (by exact_mod_cast hW)
+      have : ((10000 * x.c : Nat) : Int) < ((P * x.K : Nat) : Int) := by exact_mod_cast hcb
+      simp only [Int.natCast_mul] at this
+      omega
+    have hah : allHonest i = false := rfl
+    rw [hah]
+    by_cases hσ : σ i = true
+    · rw [hσ]
+      refine ⟨?_, fun _ => ?_⟩ <;> omega
+    · have hf : σ i = false := by simpa using hσ
+      rw [hf]
+      refine ⟨by omega, fun ⟨j, hj, hjσ⟩ => ?_⟩
+      cases j with
+      | zero => simp [hf] at hjσ
+      | succ j =>
+        have := ih.2 ⟨j, by simp at hj; omega, by rw [← hjσ]; congr 1; omega⟩
+        omega
+
+/-- **Release-robust per-group deterrence.** For any multiset of priced,
+well-collateralised group commitments, any non-empty set of them fabricated,
+and any joint distribution of audits and round releases with audit marginal
+`P`, fabrication is strictly worse in expectation than honest work. -/
+theorem release_robust_fabrication_loses (P m : Nat) (hm : 100 < m) (Ω : List World2)
+    (hW : 0 < totalWeight2 Ω) (hmarg : ∀ i, 10000 * auditWeight2 i Ω = P * totalWeight2 Ω)
+    (σ : Nat → Bool) (xs : List Commitment) (hxs : ∀ x ∈ xs, GroupWell P m x)
+    (hex : ∃ j, j < xs.length ∧ σ j = true) :
+    expect2 (fun a r => realizedTotalRel σ a r 0 xs) Ω
+      < expect2 (fun a r => realizedTotalRel allHonest a r 0 xs) Ω :=
+  (realizedTotalRel_gap P m hm Ω hW hmarg σ xs 0 hxs).2
+    (by obtain ⟨j, hj, h⟩ := hex; exact ⟨j, hj, by simpa using h⟩)
+
+/-- A fabricated commitment earns at most `R` when not audited and loses `K`
+when audited, released or not. -/
+theorem realizedRel_fab_le (x : Commitment) (a r : Bool) :
+    realizedRel x true a r ≤ (if a then -(x.K : Int) else (x.R : Int)) := by
+  unfold realizedRel
+  cases a <;> cases r <;> simp
+
+/-- With margin above 1, `P * K > (10^4 - P) * R` for a priced group. -/
+theorem collateral_beats_reward (P m R C K : Nat) (hm : 100 < m) (hC : 0 < C)
+    (hK : Sufficient P m R C K) : (10000 - P) * R < P * K := by
+  unfold Sufficient required at hK
+  have hmax1 : C * 10000 ≤ max (C * 10000) (R * (10000 - P)) := Nat.le_max_left _ _
+  have hmax2 : R * (10000 - P) ≤ max (C * 10000) (R * (10000 - P)) := Nat.le_max_right _ _
+  have hpos : 0 < max (C * 10000) (R * (10000 - P)) :=
+    Nat.lt_of_lt_of_le (Nat.mul_pos hC (by decide)) hmax1
+  have h2 : 100 * max (C * 10000) (R * (10000 - P)) < m * max (C * 10000) (R * (10000 - P)) :=
+    Nat.mul_lt_mul_of_pos_right hm hpos
+  have h3 : P * 100 * K = 100 * (P * K) := by
+    rw [Nat.mul_comm P 100, Nat.mul_assoc]
+  have h4 : (10000 - P) * R = R * (10000 - P) := Nat.mul_comm _ _
+  omega
+
+theorem expect2_fab_bound (x : Commitment) (i : Nat) (Ω : List World2) :
+    expect2 (fun a r => realizedRel x true (a i) (r i)) Ω
+      ≤ ((totalWeight2 Ω : Int) - auditWeight2 i Ω) * x.R - (auditWeight2 i Ω : Int) * x.K := by
+  induction Ω with
+  | nil => simp [expect2, totalWeight2, auditWeight2]
+  | cons hd tl ih =>
+    obtain ⟨w, a, r⟩ := hd
+    have hb := realizedRel_fab_le x (a i) (r i)
+    have hw := Int.mul_le_mul_of_nonneg_left hb (Int.natCast_nonneg w)
+    simp only [expect2, totalWeight2, auditWeight2]
+    cases ha : a i <;> simp only [ha, Bool.false_eq_true, ↓reduceIte, Int.natCast_add] at hw ⊢ <;>
+      grind
+
+/-- **Fabrication loses money outright**, whatever the release law: a
+fabricated, priced group commitment has negative expected payoff, so it is
+worse than abstaining as well as worse than honest work. -/
+theorem release_fabrication_negative (P m : Nat) (hP : P ≤ 10000) (hm : 100 < m)
+    (Ω : List World2) (hW : 0 < totalWeight2 Ω) (i : Nat)
+    (hmarg : 10000 * auditWeight2 i Ω = P * totalWeight2 Ω) (x : Commitment)
+    (hx : GroupWell P m x) :
+    expect2 (fun a r => realizedRel x true (a i) (r i)) Ω < 0 := by
+  have hb := expect2_fab_bound x i Ω
+  have hcb := collateral_beats_reward P m x.R x.C x.K hm hx.2.2 hx.1
+  have hmI : 10000 * (auditWeight2 i Ω : Int) = (P : Int) * (totalWeight2 Ω : Int) := by
+    have := congrArg (fun n : Nat => (n : Int)) hmarg
+    simpa [Int.natCast_mul] using this
+  have hcbI : (10000 - (P : Int)) * x.R < (P : Int) * x.K := by
+    have : (((10000 - P) * x.R : Nat) : Int) < ((P * x.K : Nat) : Int) := by exact_mod_cast hcb
+    simpa [Int.natCast_mul, Int.natCast_sub hP] using this
+  have hWI : (0 : Int) < totalWeight2 Ω := by exact_mod_cast hW
+  have key : 10000 * (((totalWeight2 Ω : Int) - auditWeight2 i Ω) * x.R
+      - (auditWeight2 i Ω : Int) * x.K)
+      = (totalWeight2 Ω : Int) * ((10000 - (P : Int)) * x.R - (P : Int) * x.K) := by
+    grind
+  have hneg : (totalWeight2 Ω : Int) * ((10000 - (P : Int)) * x.R - (P : Int) * x.K) < 0 :=
+    Int.mul_neg_of_pos_of_neg hWI (by omega)
+  omega
+
+open FlchainFormal.Collateral
+
+/-! ## 13. Fix 3: the epoch barrier with a deadline release
+
+Rule. Each epoch has a deadline `D` (a block height). A group's round is
+`open` until it is `finalized` (contribution loop completed and settled) or
+`released`. Any account may crank after the deadline; a crank turns every
+still-open group into `released` and touches nothing else. The barrier
+completes when no group is open. A released group keeps its parameters and
+pays no reward; its commitments' audits and collateral run as usual (the
+release changes the status of the round, not of any commitment).
+
+Assumption (paper, not formalised here): the chain keeps producing blocks
+and at least one crank is included after `D`. -/
+
+inductive GStatus where
+  | isOpen
+  | finalized
+  | released
+  deriving DecidableEq, Repr
+
+/-- The deadline crank at block `t`. -/
+def crank (D t : Nat) (s : Nat → GStatus) : Nat → GStatus :=
+  fun g => if D < t ∧ s g = .isOpen then .released else s g
+
+/-- A group finishing its round. Only an open round can finalize. -/
+def finalizeG (g : Nat) (s : Nat → GStatus) : Nat → GStatus :=
+  fun h => if h = g ∧ s h = .isOpen then .finalized else s h
+
+/-- The barrier is complete: no group below `G` is still open. -/
+def BarrierComplete (G : Nat) (s : Nat → GStatus) : Prop := ∀ g, g < G → s g ≠ .isOpen
+
+theorem crank_before_deadline (D t : Nat) (s : Nat → GStatus) (ht : t ≤ D) :
+    crank D t s = s := by
+  funext g
+  simp only [crank]
+  have : ¬ (D < t ∧ s g = .isOpen) := fun h => by omega
+  simp [this]
+
+/-- **Deterministic liveness.** One crank after the deadline completes the
+barrier, for every number of groups `G` and every prior state. -/
+theorem crank_after_deadline_complete (D t G : Nat) (s : Nat → GStatus) (ht : D < t) :
+    BarrierComplete G (crank D t s) := by
+  intro g _ h
+  simp only [crank] at h
+  by_cases ho : s g = .isOpen
+  · simp [ht, ho] at h
+  · simp [ho] at h
+
+/-- A crank never undoes a finished round. -/
+theorem crank_preserves_finalized (D t : Nat) (s : Nat → GStatus) (g : Nat)
+    (h : s g = .finalized) : crank D t s g = .finalized := by
+  simp [crank, h]
+
+/-- A crank releases only rounds that were open, and only after the
+deadline. -/
+theorem crank_released_only_open (D t : Nat) (s : Nat → GStatus) (g : Nat)
+    (h : crank D t s g = .released) :
+    s g = .released ∨ (s g = .isOpen ∧ D < t) := by
+  simp only [crank] at h
+  by_cases hc : D < t ∧ s g = .isOpen
+  · exact Or.inr ⟨hc.2, hc.1⟩
+  · simp [hc] at h
+    exact Or.inl h
+
+/-- **Isolation.** The new status of group `g` depends only on its own old
+status: a slow or failing group cannot change any other group's outcome. -/
+theorem crank_local (D t : Nat) (s s' : Nat → GStatus) (g : Nat) (h : s g = s' g) :
+    crank D t s g = crank D t s' g := by
+  simp [crank, h]
+
+/-- The steps that can happen during an epoch, in any order. -/
+inductive EStep where
+  | fin (g : Nat)
+  | crk (t : Nat)
+
+def applyStep (D : Nat) (s : Nat → GStatus) : EStep → Nat → GStatus
+  | .fin g => finalizeG g s
+  | .crk t => crank D t s
+
+def runSteps (D : Nat) (s : Nat → GStatus) : List EStep → Nat → GStatus
+  | [] => s
+  | e :: es => runSteps D (applyStep D s e) es
+
+theorem applyStep_not_open (D : Nat) (s : Nat → GStatus) (e : EStep) (g : Nat)
+    (h : s g ≠ .isOpen) : applyStep D s e g = s g := by
+  cases e with
+  | fin g' => simp [applyStep, finalizeG, h]
+  | crk t => simp [applyStep, crank, h]
+
+/-- **Terminal states are final.** Once a round is finalized or released, no
+later step in the epoch changes it. -/
+theorem runSteps_terminal (D : Nat) (g : Nat) :
+    ∀ (es : List EStep) (s : Nat → GStatus), s g ≠ .isOpen → runSteps D s es g = s g
+  | [], _, _ => rfl
+  | e :: es, s, h => by
+    simp only [runSteps]
+    have h1 := applyStep_not_open D s e g h
+    rw [runSteps_terminal D g es (applyStep D s e) (by rw [h1]; exact h), h1]
+
+theorem complete_stable (D G : Nat) :
+    ∀ (es : List EStep) (s : Nat → GStatus), BarrierComplete G s →
+      BarrierComplete G (runSteps D s es) := by
+  intro es s h g hg
+  rw [runSteps_terminal D g es s (h g hg)]
+  exact h g hg
+
+/-- **Liveness for any schedule.** Whatever the order of finalizations and
+cranks, if some crank is at a block after the deadline the barrier is
+complete at the end. -/
+theorem runSteps_complete (D G : Nat) :
+    ∀ (es : List EStep) (s : Nat → GStatus), (∃ t, D < t ∧ EStep.crk t ∈ es) →
+      BarrierComplete G (runSteps D s es)
+  | [], _, ⟨_, _, h⟩ => by simp at h
+  | e :: es, s, ⟨t, ht, hm⟩ => by
+    simp only [runSteps]
+    rcases List.mem_cons.mp hm with he | hin
+    · subst he
+      exact complete_stable D G es _ (crank_after_deadline_complete D t G s ht)
+    · exact runSteps_complete D G es (applyStep D s e) ⟨t, ht, hin⟩
+
+/-! ### What the epoch writes
+
+`mergeEpoch` folds in exactly the jobs of finalized groups. Released (and
+open) groups keep their parameters; finalized groups get their own run,
+started from the epoch's state, whatever happened to the others. -/
+
+section Merge
+
+variable {α β δ : Type}
+
+def mergeEpoch (step : Nat → β → α → δ → α) (b : β) (θ : Nat → α) (s : Nat → GStatus)
+    (js : List (Nat × δ)) : Nat → α :=
+  trainAll step b θ (js.filter (fun j => s j.1 = .finalized))
+
+theorem mergeEpoch_not_finalized (step : Nat → β → α → δ → α) (b : β) (θ : Nat → α)
+    (s : Nat → GStatus) (js : List (Nat × δ)) (g : Nat) (h : s g ≠ .finalized) :
+    mergeEpoch step b θ s js g = θ g := by
+  apply trainAll_not_mem
+  intro hm
+  obtain ⟨j, hj, e⟩ := List.mem_map.mp hm
+  have := (List.mem_filter.mp hj).2
+  simp only [decide_eq_true_eq] at this
+  rw [e] at this
+  exact h this
+
+theorem mergeEpoch_finalized (step : Nat → β → α → δ → α) (b : β) (θ : Nat → α)
+    (s : Nat → GStatus) (js : List (Nat × δ)) (hnd : (js.map Prod.fst).Nodup) (g : Nat) (d : δ)
+    (hj : (g, d) ∈ js) (h : s g = .finalized) :
+    mergeEpoch step b θ s js g = step g b (θ g) d := by
+  apply trainAll_mem
+  · exact List.Nodup.sublist (List.Sublist.map _ (List.filter_sublist)) hnd
+  · exact List.mem_filter.mpr ⟨hj, by simp [h]⟩
+
+end Merge
+
+/-! ### Progress does not shrink with the number of groups
+
+Reuse `World` with `a g = true` meaning "group `g` was released this
+epoch". The only hypothesis is a per-group bound `p` (bps) on the release
+probability; groups may be arbitrarily correlated. -/
+
+def countTrue (r : Nat → Bool) : Nat → Nat
+  | 0 => 0
+  | n + 1 => countTrue r n + (if r n then 1 else 0)
+
+def sumAW (Ω : List World) : Nat → Nat
+  | 0 => 0
+  | n + 1 => sumAW Ω n + auditWeight n Ω
+
+theorem countTrue_le (r : Nat → Bool) : ∀ G, countTrue r G ≤ G
+  | 0 => Nat.le_refl _
+  | n + 1 => by
+    have := countTrue_le r n
+    simp only [countTrue]
+    split <;> omega
+
+theorem sumAW_nil : ∀ G, sumAW [] G = 0
+  | 0 => rfl
+  | n + 1 => by simp [sumAW, auditWeight, sumAW_nil n]
+
+theorem sumAW_cons (w : Nat) (r : Nat → Bool) (rest : List World) :
+    ∀ G, sumAW ((w, r) :: rest) G = w * countTrue r G + sumAW rest G
+  | 0 => by simp [sumAW, countTrue]
+  | n + 1 => by
+    simp only [sumAW, countTrue, auditWeight, sumAW_cons w r rest n, Nat.mul_add]
+    cases r n <;> simp <;> omega
+
+/-- Expected number of released groups = sum of per-group release weights
+(linearity of expectation; no independence). -/
+theorem expect_countTrue (G : Nat) :
+    ∀ Ω : List World, expect (fun r => (countTrue r G : Int)) Ω = (sumAW Ω G : Int)
+  | [] => by simp [expect, sumAW_nil]
+  | (w, r) :: rest => by
+    simp only [expect, expect_countTrue G rest, sumAW_cons, Int.natCast_add, Int.natCast_mul]
+
+theorem sumAW_le (Ω : List World) (p : Nat) :
+    ∀ G, (∀ g, g < G → 10000 * auditWeight g Ω ≤ p * totalWeight Ω) →
+      10000 * sumAW Ω G ≤ G * (p * totalWeight Ω)
+  | 0, _ => by simp [sumAW]
+  | n + 1, h => by
+    have ih := sumAW_le Ω p n (fun g hg => h g (by omega))
+    have hn := h n (by omega)
+    show 10000 * (sumAW Ω n + auditWeight n Ω) ≤ (n + 1) * (p * totalWeight Ω)
+    rw [Nat.mul_add, Nat.add_mul, Nat.one_mul]
+    omega
+
+theorem expect_const_sub (G : Nat) :
+    ∀ Ω : List World, expect (fun r => (G : Int) - (countTrue r G : Int)) Ω
+      = (G : Int) * (totalWeight Ω : Int) - expect (fun r => (countTrue r G : Int)) Ω
+  | [] => by simp [expect, totalWeight]
+  | (w, r) :: rest => by
+    simp only [expect, totalWeight, expect_const_sub G rest, Int.natCast_add, Int.mul_sub,
+      Int.mul_add]
+    have : (w : Int) * G = (G : Int) * w := Int.mul_comm _ _
+    omega
+
+/-- **Expected progress is a fixed fraction, for any number of groups.**
+If each group's round is released with probability at most `p` (bps),
+then the expected number of groups whose update lands this epoch is at
+least `(1 - p) * G`. Compare the barrier without release, whose on-time
+probability `∏ (1 - p_g)` shrinks with `G` (`barrier_sixty_four`). -/
+theorem expected_finalized_ge (G p : Nat) (Ω : List World)
+    (h : ∀ g, g < G → 10000 * auditWeight g Ω ≤ p * totalWeight Ω) :
+    ((10000 - (p : Int)) * G) * (totalWeight Ω : Int)
+      ≤ 10000 * expect (fun r => (G : Int) - (countTrue r G : Int)) Ω := by
+  rw [expect_const_sub, expect_countTrue]
+  have hs := sumAW_le Ω p G h
+  have hsI : 10000 * (sumAW Ω G : Int) ≤ (G : Int) * ((p : Int) * totalWeight Ω) := by
+    have : ((10000 * sumAW Ω G : Nat) : Int) ≤ ((G * (p * totalWeight Ω) : Nat) : Int) := by
+      exact_mod_cast hs
+    simpa [Int.natCast_mul] using this
+  have e1 : ((10000 - (p : Int)) * G) * (totalWeight Ω : Int)
+      = 10000 * ((G : Int) * totalWeight Ω) - (G : Int) * ((p : Int) * totalWeight Ω) := by
+    rw [Int.sub_mul, Int.sub_mul, Int.mul_assoc, Int.mul_assoc, Int.mul_left_comm (p : Int)]
+  rw [e1, Int.mul_sub]
+  omega
+
 end FlchainFormal.MoE
 
 section Axioms
@@ -553,4 +1287,55 @@ open FlchainFormal.MoE
 #print axioms linked_openings_agree
 #print axioms eitherWeight_ge
 #print axioms design_memory_arithmetic
+#print axioms route_pass_of_honest
+#print axioms route_margin_least
+#print axioms route_fail_of_clear_misroute
+#print axioms route_detection_gap_least
+#print axioms route_pass_near_optimal
+#print axioms route_committee_pass
+#print axioms int_mul_le_mul_iff_of_pos
+#print axioms routePass_scale
+#print axioms bond_mul_eq
+#print axioms bondThreshold_sufficient
+#print axioms bondThreshold_least
+#print axioms bondInequality_mono
+#print axioms bondThreshold_le_iff
+#print axioms required_mono
+#print axioms bondThreshold_mono
+#print axioms runtime_bondThreshold_le_minBond_iff
+#print axioms eligible_bond_inequality
+#print axioms eligible_exists
+#print axioms rewardFloor_covers
+#print axioms rewardFloor_least
+#print axioms honest_profitable
+#print axioms expect2_add
+#print axioms expect2_mono
+#print axioms expect2_lower
+#print axioms realizedRel_gap
+#print axioms collateral_beats_cost
+#print axioms release_gap_single
+#print axioms realizedTotalRel_gap
+#print axioms release_robust_fabrication_loses
+#print axioms realizedRel_fab_le
+#print axioms collateral_beats_reward
+#print axioms expect2_fab_bound
+#print axioms release_fabrication_negative
+#print axioms crank_before_deadline
+#print axioms crank_after_deadline_complete
+#print axioms crank_preserves_finalized
+#print axioms crank_released_only_open
+#print axioms crank_local
+#print axioms applyStep_not_open
+#print axioms runSteps_terminal
+#print axioms complete_stable
+#print axioms runSteps_complete
+#print axioms mergeEpoch_not_finalized
+#print axioms mergeEpoch_finalized
+#print axioms countTrue_le
+#print axioms sumAW_nil
+#print axioms sumAW_cons
+#print axioms expect_countTrue
+#print axioms sumAW_le
+#print axioms expect_const_sub
+#print axioms expected_finalized_ge
 end Axioms
