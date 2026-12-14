@@ -54,7 +54,11 @@ counterexamples found, with their guarantees:
   (`keeper_never_loses`), so participation no longer depends on the release
   probability (`honest_payoff_pen_nonneg`); stalling, alone or by a coalition
   that pays itself, is strictly worse than keeping once outside gains stay
-  below `π` (`stall_unprofitable`, `coalition_stall_loses`). Attribution is a
+  below `π` (`stall_unprofitable`, `coalition_stall_loses`). A worker's bond
+  must reserve `π` for every round it has open, on top of what it already
+  backs; a per-round check alone lets one bond back many rounds
+  (`break_unreserved_admission`), while the reservation makes every penalty
+  collectable (`reserved_stalls_collectable`). Attribution is a
   hypothesis (timely messages are included); `break_missed_inclusion_slashed`
   and `honest_payoff_with_miss_iff` show and price its failure.
 
@@ -1723,8 +1727,10 @@ theorem stallPenalty_works (R G : Nat) (L : List Bool) (hs : 0 < stallers L) :
   have := Nat.le_max_left (G + 1) ((L.length - 1) * R)
   unfold stallPenalty; omega
 
-/-- The penalty is collectable only from a bond that covers it: the admission rule
-becomes `bond ≥ max(MinWorkerBond, bondThreshold …, stallPenalty …)`. -/
+/-- The per-round check: the bond meets the fabrication threshold and covers one
+round's penalty. This alone is **not** enough when a worker serves several rounds at
+once (`break_unreserved_admission`); admission must also reserve the penalty
+(`StallReserved`, `admit_reserves`). -/
 def EligibleBondStall (bond R C π : Nat) : Prop := EligibleBond bond R C ∧ π ≤ bond
 
 theorem eligibleStall_exists (R C π : Nat) :
@@ -1733,6 +1739,78 @@ theorem eligibleStall_exists (R C π : Nat) :
   refine ⟨⟨?_, ?_⟩, Nat.le_max_right _ _⟩
   · exact Nat.le_trans (Nat.le_max_left _ _) (Nat.le_max_left _ _)
   · exact Nat.le_trans (Nat.le_max_right _ _) (Nat.le_max_left _ _)
+
+/-- BREAK: the per-round check lets one bond back many concurrent rounds. With five
+members, `R = C = 100` and `G = 0`, the penalty is `400` and a bond of `15_000` passes
+`EligibleBondStall` for each of `38` rounds, yet stalling all of them owes `15_200`,
+more than the bond: the penalties cannot all be collected and the keepers of some
+rounds go unpaid. -/
+theorem break_unreserved_admission :
+    EligibleBondStall 15000 100 100 (stallPenalty 5 100 0) ∧
+      15000 < 38 * stallPenalty 5 100 0 := by
+  refine ⟨⟨⟨by decide, ?_⟩, by decide⟩, by decide⟩
+  exact (runtime_bondThreshold_le_minBond_iff 100 100).mpr ⟨by decide, by decide⟩
+
+/-- A worker's books: `L0` is what its bond already backs (for example per-commitment
+collateral), and each open round it serves is a pair of its reserved penalty and
+whether the worker stalled it. -/
+def reservedTotal : List (Nat × Bool) → Nat
+  | [] => 0
+  | r :: rs => r.1 + reservedTotal rs
+
+/-- What the stalled rounds demand from the bond. -/
+def stalledDemand : List (Nat × Bool) → Nat
+  | [] => 0
+  | r :: rs => (if r.2 then r.1 else 0) + stalledDemand rs
+
+/-- The reservation invariant: everything the bond backs fits in it. -/
+def StallReserved (bond L0 : Nat) (rs : List (Nat × Bool)) : Prop :=
+  L0 + reservedTotal rs ≤ bond
+
+theorem stalledDemand_le_reserved : ∀ rs : List (Nat × Bool), stalledDemand rs ≤ reservedTotal rs
+  | [] => by simp [stalledDemand, reservedTotal]
+  | r :: rs => by
+      have ih := stalledDemand_le_reserved rs
+      simp only [stalledDemand, reservedTotal]
+      split <;> omega
+
+/-- **Admission reserves the penalty.**  A worker is admitted to one more round only
+if its bond still covers what it already backs plus that round's penalty; the
+invariant then holds for the new books, whatever the stall flag turns out to be. -/
+theorem admit_reserves (bond L0 π : Nat) (b : Bool) (rs : List (Nat × Bool))
+    (hadmit : L0 + reservedTotal rs + π ≤ bond) : StallReserved bond L0 ((π, b) :: rs) := by
+  unfold StallReserved reservedTotal
+  omega
+
+/-- Closing a round (finalized, or released and settled) frees its reservation. -/
+theorem close_frees (bond L0 : Nat) (r : Nat × Bool) (rs : List (Nat × Bool))
+    (h : StallReserved bond L0 (r :: rs)) : StallReserved bond L0 rs := by
+  unfold StallReserved at *
+  simp only [reservedTotal] at h
+  omega
+
+/-- **Every penalty is collectable in full.**  Under the reservation invariant, a worker
+that stalls any subset of its open rounds owes no more than its bond holds after what
+it already backs: each stalled round's penalty is collected in full, so the keepers of
+every such round are paid (`treasury_nonneg` applies round by round). -/
+theorem reserved_stalls_collectable (bond L0 : Nat) (rs : List (Nat × Bool))
+    (h : StallReserved bond L0 rs) : L0 + stalledDemand rs ≤ bond := by
+  have := stalledDemand_le_reserved rs
+  unfold StallReserved at h
+  omega
+
+/-- The reservation caps how many rounds one bond can back: with every penalty at least
+`π`, a worker holds at most `(bond - L0) / π` open rounds. -/
+theorem reserved_round_count (bond π : Nat) : ∀ (rs : List (Nat × Bool)) (L0 : Nat),
+    (∀ r ∈ rs, π ≤ r.1) → L0 + reservedTotal rs ≤ bond → L0 + rs.length * π ≤ bond
+  | [], L0, _, h => by simpa [reservedTotal] using h
+  | r :: rs, L0, hπ, h => by
+      have h1 := hπ r (by simp)
+      simp only [reservedTotal] at h
+      have := reserved_round_count bond π rs (L0 + π) (fun q hq => hπ q (by simp [hq]))
+        (by omega)
+      simp only [List.length_cons, Nat.succ_mul]
+      omega
 
 /-- BREAK: attribution rests on inclusion. An honest member whose messages were
 not included before `D` (it went offline, or the chain censored it) is counted as
@@ -1871,4 +1949,10 @@ open FlchainFormal.MoE
 #print axioms eligibleStall_exists
 #print axioms break_missed_inclusion_slashed
 #print axioms honest_payoff_with_miss_iff
+#print axioms break_unreserved_admission
+#print axioms stalledDemand_le_reserved
+#print axioms admit_reserves
+#print axioms close_frees
+#print axioms reserved_stalls_collectable
+#print axioms reserved_round_count
 end Axioms

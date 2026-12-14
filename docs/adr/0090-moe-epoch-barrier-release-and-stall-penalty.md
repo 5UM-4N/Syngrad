@@ -71,9 +71,19 @@ Adopt **(c)**, decided by the maintainer on 2026-12-14.
 * **Size.** `π = stallPenalty(n, R, G) = max(G + 1, (n − 1)·R)`. Here `G` is a
   protocol parameter that bounds what a staller can gain outside the
   protocol (`stallPenalty_works`).
-* **Admission.** A worker may serve a group only with
-  `bond ≥ max(MinWorkerBond, bondThreshold(R, C), π)`, so the penalty is
-  always collectable (`eligibleStall_exists`).
+* **Admission reserves the penalty.** A worker may serve a group only if
+  `bond ≥ max(MinWorkerBond, bondThreshold(R, C))` and its bond still covers
+  everything it already backs plus this round's `π`:
+  `L0 + Σ π(open rounds) + π ≤ bond`. Here `L0` is what the bond already
+  secures, such as per-commitment collateral. The admission reserves `π`
+  for the round. Finalizing a round frees its reservation, and settling a
+  release collects it (`admit_reserves`, `close_frees`). A per-round check
+  alone is not enough. One bond could then back many concurrent rounds and
+  fall short if the worker stalls them all. With five members,
+  `R = C = 100` and `G = 0`, a bond of 15,000 passes the per-round check for
+  each of 38 rounds, yet stalling all of them owes 15,200
+  (`break_unreserved_admission`). The reservation also caps a worker at
+  `(bond − L0) / π` open rounds (`reserved_round_count`).
 * **Barrier unchanged.** The crank after `D` and its batched form stay as in
   section 13. The penalty is settled after release and does not delay the
   barrier.
@@ -85,6 +95,10 @@ Adopt **(c)**, decided by the maintainer on 2026-12-14.
   (`keeper_never_loses`). Participation no longer depends on the release
   probability, including a forced release (`honest_payoff_pen_nonneg`,
   `honest_payoff_pen_pos`).
+* Under the reservation rule, a worker that stalls any subset of its open
+  rounds owes no more than its bond holds beyond `L0`. Every stalled
+  round's penalty is therefore collected in full, and that round's keepers
+  are paid (`reserved_stalls_collectable` with `treasury_nonneg`).
 * Stalling is strictly worse than keeping when outside gains stay below `π`
   (`stall_unprofitable`).
 * A coalition with any number of seats in one group, at least one of them
@@ -111,8 +125,9 @@ Adopt **(c)**, decided by the maintainer on 2026-12-14.
 
 ## Consequences
 
-* Bonds rise by up to `(n − 1)·R` per group, on top of the fabrication bond
-  threshold.
+* Each open round locks up to `(n − 1)·R` more of a worker's bond, on top
+  of the fabrication bond threshold. That bounds how many rounds a worker
+  can serve at once.
 * Released rounds still lose that epoch's training progress for the group.
   The expected landed fraction is unchanged by this ADR
   (`expected_landed_no_release`, `all_land_unchanged_by_release`).

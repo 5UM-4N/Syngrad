@@ -17,7 +17,8 @@ Version tags use the `vX.Y.Z` format.
   how forced release affects honest pay), and an epoch deadline release for
   the barrier (multi-epoch carry, batched crank, which reading of invariant 3
   it keeps), and a stall penalty for released rounds (ADR 0090: honest
-  members never lose, stalling and self-paying coalitions lose, attribution
+  members never lose, stalling and self-paying coalitions lose, each open
+  round's penalty reserved against the bond, attribution
   stated as an inclusion hypothesis). Replicated groups are covered under
   order-independent aggregation. Proof-only; no runtime, protocol or client
   change.
