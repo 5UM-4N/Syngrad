@@ -47,8 +47,8 @@ pluggable and benchmark-ready.
 
 | Call | Measured compute | Reads | Writes |
 |---|---|---:|---:|
-| `submit_commitment` storage side | 116 us + 0.68 us x commitments in task | 24 | 12 |
-| sr25519 VRF verify (off-chain) | ~350 us each, two per call | - | - |
+| `submit_commitment` storage side (reward escrow funded, DP budget charged) | 107-155 us + 0.8-1.6 us x commitments in task + 0.9-1.4 us x queued | 41 | 31 |
+| sr25519 VRF verify (off-chain) | ~350 us, one per call | - | - |
 | `audit_queue_pin` | 17.9 us | 5 | 1 |
 | `audit_queue_empty_drain` | 7.0 us | 3 | 1 |
 | `audit_queue_resolve_unselected` | 85.6 us | 11 | 10 |

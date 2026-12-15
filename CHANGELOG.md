@@ -13,7 +13,8 @@ Version tags use the `vX.Y.Z` format.
   free.
 - Set the hot-path weights of `pallet-fl-pow` and `pallet-aggregation` from
   `frame-omni-bencher` runs of the runtime WASM, with a 3x compute margin.
-  `submit_commitment` drops from 20 ms to about 4.6 ms including storage;
+  `submit_commitment` drops from 20 ms to about 6.3 ms including storage
+  (measured with the reward observer on its live path);
   `submit_openings`, `close_openings` and `propose_aggregate` drop 3-4x;
   `crank_round`, `close_commits` and `finalize_seed` were under-charged and
   rise. New benchmarks cover these calls and the audit queue.

@@ -4,7 +4,8 @@
 //! produced inside the wasm runtime (no VRF signing host function). So the
 //! call is measured in two parts: the VRF check off-chain with the same
 //! schnorrkel code (see `docs/BENCHMARKING.md`), and every storage step after
-//! it here (`submit_commitment_storage`). Spec 55 (ADR 0092) adds the
+//! it here (`submit_commitment_storage`, with the task's reward escrow funded
+//! and the DP budget charged, as on a live chain). Spec 55 (ADR 0092) adds the
 //! audit-selection queue: pinning, the empty drain, and resolving one entry on
 //! the unselected path and on the committee-drawing path.
 
@@ -59,6 +60,27 @@ fn fund<T: Config>(who: &T::AccountId) {
         who,
         (1u128 << 100).saturated_into(),
     );
+}
+
+/// Fund the bench task's reward escrow so the reward observer takes its live
+/// path (draw from the creator's reserve, then record the contribution).
+/// Without it the observer returns after a few reads and the submission looks
+/// about 17 writes cheaper than it is.
+fn fund_task_escrow<T: Config>() {
+    use frame_support::traits::NamedReservableCurrency;
+    use sp_runtime::SaturatedConversion;
+    let creator: T::AccountId = account("creator", 0, 0);
+    fund::<T>(&creator);
+    let amount: flchain_task_registry::BalanceOf<T> = (1u128 << 80).saturated_into();
+    <T as flchain_task_registry::Config>::Currency::reserve_named(
+        &flchain_task_registry::TASK_RESERVE_ID,
+        &creator,
+        amount,
+    )
+    .expect("reserve");
+    flchain_task_registry::TaskCreators::<T>::insert(TASK, creator.clone());
+    flchain_task_registry::CreatorRewardEscrowTotal::<T>::insert(&creator, amount);
+    flchain_task_registry::TaskRewardEscrow::<T>::insert(TASK, amount);
 }
 
 /// A pre-output whose draw under `BENCH_ENTROPY` is `selected` (or not).
@@ -191,11 +213,14 @@ mod benchmarks {
 
     /// Every storage step of `submit_commitment` after the VRF check (which
     /// is measured separately), with `n` commitments already in the task and
-    /// `q` selections already queued for the same height.
+    /// `q` selections already queued for the same height. The task's reward
+    /// escrow is funded and the DP budget is charged, so the reward observer
+    /// and the budget take their live paths.
     #[benchmark]
     fn submit_commitment_storage(n: Linear<0, 63>, q: Linear<0, 63>) {
         frame_system::Pallet::<T>::set_block_number(1_000u32.into());
         insert_bench_task::<T>();
+        fund_task_escrow::<T>();
         let record = |worker: T::AccountId| GradientCommitmentData {
             worker,
             task_id: TASK,
@@ -256,6 +281,7 @@ mod benchmarks {
             let _ = flchain_task_registry::WorkerCapabilities::<T>::contains_key(&who);
             let _ = flchain_task_registry::Pallet::<T>::worker_bond_is_sufficient(&who);
             let _ = DpBudgetLimit::<T>::get();
+            let spent = DpBudgetSpentMilli::<T>::get(&who, TASK);
             let _ = flchain_task_registry::Pallet::<T>::dataset_commitment_at(TASK, &who, EPOCH);
             let _ = RequireTranscript::<T>::get();
             let _ = RequirePayloadRoot::<T>::get();
@@ -289,6 +315,7 @@ mod benchmarks {
             })
             .expect("push");
             VerifiedV2CommitmentShards::<T>::insert(TASK, EPOCH, shards);
+            DpBudgetSpentMilli::<T>::insert(&who, TASK, spent.saturating_add(1_000));
             SubmittedCommitments::<T>::insert((&who, TASK, EPOCH, 0u16), true);
             EpochSubmissionRange::<T>::mutate(TASK, EPOCH, |range| {
                 *range = Some((1_000, 1_000));
