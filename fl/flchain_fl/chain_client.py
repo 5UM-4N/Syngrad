@@ -1916,11 +1916,15 @@ class SubstrateRPCClient:
     #: Spec 56 indexes bonded verifiers by runtime fingerprint so committee
     #: draws read one entry instead of the whole pool (ADR 0093). Same calls,
     #: events and client-read storage; committees are drawn identically.
-    MIN_SUPPORTED_SPEC_VERSION = 56
+    #: Spec 57 adds ``submit_commitment_batch`` (call 21, ADR 0094): a leader
+    #: submits up to 32 worker-signed commitments in one transaction. The
+    #: single ``submit_commitment`` path is unchanged; four errors and one
+    #: event are appended.
+    MIN_SUPPORTED_SPEC_VERSION = 57
     #: Newer runtimes may change DP-policy bounds or commitment semantics.
     #: Refuse unknown versions until this client has been reviewed against
     #: their capability manifest.
-    MAX_SUPPORTED_SPEC_VERSION = 56
+    MAX_SUPPORTED_SPEC_VERSION = 57
 
     def _check_runtime_capability(self) -> None:
         mode = normalize_deployment_mode(os.getenv("FLCHAIN_DEPLOYMENT_MODE", "local"))

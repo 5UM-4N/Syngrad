@@ -6,6 +6,23 @@ Version tags use the `vX.Y.Z` format.
 
 ## [Unreleased]
 
+### Runtime spec 57: worker-signed commitment batches (ADR 0094)
+
+- Add `FlPow.submit_commitment_batch` (call 21): a worker assigned to the
+  task posts up to 32 commitments of other workers in one call. Each leaf
+  carries its worker's signature over a domain-separated digest bound to the
+  genesis hash and every field of the commitment; the leaf digest takes the
+  place of the VRF in the delayed audit selection.
+- Every leaf goes through the same admission, dedup, collateral, DP charge,
+  audit queue and reward observer as `submit_commitment`, which now shares
+  those helpers. The call is all or nothing.
+- A full batch is charged about 2.71 ms per commitment against about 6.33 ms
+  for a single submission. End to end a block carries about 133 commitments
+  instead of about 90, and a 24,975-commitment round takes about 9.4 min
+  instead of about 14 min.
+- New Lean file `formal/lean/FlchainFormal/BatchRoot.lean` (22 theorems).
+- The Python client requires spec 57. It does not build batches yet.
+
 ### Runtime spec 56: verifier fingerprint index for committee draws (ADR 0093)
 
 - Add `VerifiersByFingerprint` to `pallet-task-registry`: for each runtime

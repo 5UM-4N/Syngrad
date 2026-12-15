@@ -124,6 +124,9 @@ impl pallet_fl_pow::Config for Test {
     // as the verifier missed-reveal constant and the production runtime.
     type MissedAuditRevealSlashBps = ConstU32<1_000>;
     type MaxVerifiedCommitmentsPerTask = ConstU32<16>;
+    // spec 57: commitment batches (ADR 0094); not used by these tests.
+    type MaxBatchLeaves = ConstU32<8>;
+    type LeafSignature = sp_runtime::testing::TestSignature;
     type MinTrainSteps = ConstU32<50>;
     type MaxTrainSteps = ConstU32<500>;
     type BlockTimeMs = ConstU64<3_000>;

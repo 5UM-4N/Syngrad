@@ -172,6 +172,25 @@ impl crate::Config for Test {
     // spec 46: a short grace window keeps the skip tests cheap while still
     // exercising the not-yet-elapsed refusal.
     type EmptyEpochGraceBlocks = ConstU32<10>;
+    type MaxBatchLeaves = ConstU32<8>;
+    type LeafSignature = sp_runtime::testing::TestSignature;
+    #[cfg(feature = "runtime-benchmarks")]
+    type BenchmarkHelper = TestBatchHelper;
+}
+
+/// Mock leaf signatures: `TestSignature(signer, message)` verifies when both
+/// match exactly.
+#[cfg(feature = "runtime-benchmarks")]
+pub struct TestBatchHelper;
+
+#[cfg(feature = "runtime-benchmarks")]
+impl crate::BatchBenchmarkHelper<u64, sp_runtime::testing::TestSignature> for TestBatchHelper {
+    fn worker(index: u32) -> u64 {
+        10_000 + u64::from(index)
+    }
+    fn sign(who: &u64, message: &[u8]) -> sp_runtime::testing::TestSignature {
+        sp_runtime::testing::TestSignature(*who, message.to_vec())
+    }
 }
 
 pub(crate) fn new_test_ext() -> sp_io::TestExternalities {
@@ -5817,4 +5836,436 @@ fn challenge_committee_from_the_index_matches_the_old_scan() {
             expected
         );
     });
+}
+
+// ---------------------------------------------------------------------------
+// Spec 57 (ADR 0094): worker-signed commitment batches.
+// ---------------------------------------------------------------------------
+
+/// Register `workers`, create a 4-shard V1 task and assign it. Returns the
+/// `(worker, shard)` assignments.
+fn setup_batch_task(workers: &[u64]) -> Vec<(u64, u16)> {
+    for &who in workers {
+        assert_ok!(TaskRegistry::register_worker(
+            RuntimeOrigin::signed(who),
+            80,
+            5_000,
+            9_900,
+            4,
+        ));
+        declare_worker_fingerprint(who);
+    }
+    assert_ok!(TaskRegistry::create_task(
+        RuntimeOrigin::signed(workers[0]),
+        CreateTaskParams {
+            task_profile: Default::default(),
+            epoch: 1,
+            model_name: BoundedVec::try_from(b"gpt-7b".to_vec()).expect("model name"),
+            parameter_count: 7_000_000_000,
+            num_shards: 4,
+            model_hash: [3u8; 32],
+            min_train_steps: 50,
+            crt_primes: BoundedVec::try_from(vec![59u64, 61, 67, 71]).expect("crt primes"),
+            verification_profile: VerificationProfile::V1Norm,
+            sketch_config: None,
+            expected_round_cost: 0,
+            privacy_tier: flchain_task_registry::PrivacyTier::SpotCheck,
+        },
+        10_000,
+    ));
+    // Two workers per shard, so the batch spans several accounts.
+    TEST_MIN_WORKERS_PER_SHARD.with(|value| value.set(2));
+    assert_ok!(TaskRegistry::assign_task(RuntimeOrigin::root(), 0));
+    for &who in workers {
+        assert_ok!(FlPow::update_worker_record(
+            RuntimeOrigin::root(),
+            who,
+            12_300,
+            100
+        ));
+    }
+    TaskRegistry::assignments_for(0)
+        .iter()
+        .map(|assignment| (assignment.worker_id, assignment.shard_index))
+        .collect()
+}
+
+fn genesis_hash() -> Vec<u8> {
+    frame_system::Pallet::<Test>::block_hash(0u64)
+        .as_ref()
+        .to_vec()
+}
+
+/// An unsigned batch commitment: no VRF output and no submission height.
+fn batch_commitment(worker: u64, shard_index: u16) -> GradientCommitmentData<u64> {
+    let task = TaskRegistry::tasks(0).expect("task stored");
+    let mut commitment =
+        encode_bounded_commitment(&task, worker, shard_index, 60, VrfOutputData::default(), 0);
+    commitment.dp_policy = Some(crate::DpPolicyData {
+        sample_rate_milli: 1_000,
+        clip_norm_quantized: 1_000_000,
+        accountant_id: crate::DP_ACCOUNTANT_ID_RDP,
+    });
+    commitment
+}
+
+fn sign_leaf(signer: u64, commitment: GradientCommitmentData<u64>) -> crate::SignedLeafOf<Test> {
+    let message = crate::batch_leaf_message(&genesis_hash(), &commitment);
+    crate::SignedLeafData {
+        commitment,
+        signature: sp_runtime::testing::TestSignature(signer, message.to_vec()),
+    }
+}
+
+fn batch(
+    leaves: Vec<crate::SignedLeafOf<Test>>,
+) -> BoundedVec<crate::SignedLeafOf<Test>, ConstU32<8>> {
+    BoundedVec::try_from(leaves).expect("batch bound")
+}
+
+#[test]
+fn a_signed_batch_lands_every_leaf_like_a_single_submission() {
+    new_test_ext().execute_with(|| {
+        System::set_block_number(3);
+        let assignments = setup_batch_task(&[1, 2, 3, 4]);
+        assert!(assignments.len() >= 2);
+        let leader = assignments[0].0;
+        let leaves: Vec<_> = assignments
+            .iter()
+            .map(|&(who, shard)| sign_leaf(who, batch_commitment(who, shard)))
+            .collect();
+        let messages: Vec<[u8; 32]> = leaves
+            .iter()
+            .map(|leaf| crate::batch_leaf_message(&genesis_hash(), &leaf.commitment))
+            .collect();
+        assert_ok!(FlPow::submit_commitment_batch(
+            RuntimeOrigin::signed(leader),
+            0,
+            1,
+            batch(leaves),
+        ));
+
+        let stored = FlPow::verified_commitments(0);
+        assert_eq!(stored.len(), assignments.len());
+        assert!(stored.iter().all(|c| c.submitted_at == 3));
+        let queued = FlPow::queued_audit_selections(4);
+        assert_eq!(queued.len(), assignments.len());
+        for (index, &(who, shard)) in assignments.iter().enumerate() {
+            assert!(crate::SubmittedCommitments::<Test>::get((
+                &who, 0, 1, shard
+            )));
+            assert!(
+                crate::CommitmentCollaterals::<Test>::contains_key(crate::audit_key(
+                    0, &who, 1, shard
+                )),
+                "every leaf escrows its own audit collateral"
+            );
+            assert_eq!(queued[index].worker, who);
+            assert_eq!(
+                queued[index].vrf_pre_output, messages[index],
+                "the delayed draw is keyed by the signed leaf digest"
+            );
+        }
+        assert_eq!(
+            FlPow::pending_selections_by_task(0),
+            assignments.len() as u32
+        );
+        assert_eq!(EpochSubmissionRange::<Test>::get(0, 1), Some((3, 3)));
+        let verified_events = System::events()
+            .iter()
+            .filter(|record| {
+                matches!(
+                    record.event,
+                    RuntimeEvent::FlPow(crate::Event::CommitmentVerified { .. })
+                )
+            })
+            .count();
+        assert_eq!(verified_events, assignments.len());
+        assert!(System::events().iter().any(|record| matches!(
+            record.event,
+            RuntimeEvent::FlPow(crate::Event::CommitmentBatchSubmitted {
+                task_id: 0,
+                epoch: 1,
+                leaves,
+                ..
+            }) if leaves == assignments.len() as u32
+        )));
+    });
+}
+
+#[test]
+fn a_batch_leaf_must_carry_its_own_workers_signature_over_the_exact_commitment() {
+    new_test_ext().execute_with(|| {
+        System::set_block_number(3);
+        let assignments = setup_batch_task(&[1, 2, 3, 4]);
+        let (leader, _) = assignments[0];
+        let &(victim, shard) = assignments
+            .iter()
+            .find(|&&(who, _)| who != leader)
+            .expect("a second worker");
+
+        // Signed by the leader instead of the leaf's worker.
+        let forged = sign_leaf(leader, batch_commitment(victim, shard));
+        assert_noop!(
+            FlPow::submit_commitment_batch(
+                RuntimeOrigin::signed(leader),
+                0,
+                1,
+                batch(vec![forged])
+            ),
+            crate::Error::<Test>::InvalidLeafSignature,
+        );
+
+        // Signed correctly, then altered by whoever relays it.
+        let mut tampered = sign_leaf(victim, batch_commitment(victim, shard));
+        tampered.commitment.num_samples += 1;
+        assert_noop!(
+            FlPow::submit_commitment_batch(
+                RuntimeOrigin::signed(leader),
+                0,
+                1,
+                batch(vec![tampered])
+            ),
+            crate::Error::<Test>::InvalidLeafSignature,
+        );
+
+        // A signature made for another chain (other genesis hash).
+        let commitment = batch_commitment(victim, shard);
+        let foreign = crate::batch_leaf_message(&[0xee; 32], &commitment);
+        let replayed = crate::SignedLeafData {
+            commitment,
+            signature: sp_runtime::testing::TestSignature(victim, foreign.to_vec()),
+        };
+        assert_noop!(
+            FlPow::submit_commitment_batch(
+                RuntimeOrigin::signed(leader),
+                0,
+                1,
+                batch(vec![replayed])
+            ),
+            crate::Error::<Test>::InvalidLeafSignature,
+        );
+    });
+}
+
+#[test]
+fn a_batch_is_all_or_nothing_and_dedups_within_and_across_paths() {
+    new_test_ext().execute_with(|| {
+        System::set_block_number(3);
+        let assignments = setup_batch_task(&[1, 2, 3, 4]);
+        let (leader, _) = assignments[0];
+        let (who, shard) = assignments[1];
+        let leaf = sign_leaf(who, batch_commitment(who, shard));
+
+        // The same leaf twice in one batch: the second sees the first's flag,
+        // and the whole batch rolls back.
+        assert_noop!(
+            FlPow::submit_commitment_batch(
+                RuntimeOrigin::signed(leader),
+                0,
+                1,
+                batch(vec![leaf.clone(), leaf.clone()])
+            ),
+            crate::Error::<Test>::DuplicateCommitment,
+        );
+
+        assert_ok!(FlPow::submit_commitment_batch(
+            RuntimeOrigin::signed(leader),
+            0,
+            1,
+            batch(vec![leaf.clone()])
+        ));
+        // Replaying the accepted leaf in a later batch is a duplicate.
+        assert_noop!(
+            FlPow::submit_commitment_batch(RuntimeOrigin::signed(leader), 0, 1, batch(vec![leaf])),
+            crate::Error::<Test>::DuplicateCommitment,
+        );
+        // So is the same (worker, task, epoch, shard) on the single path.
+        let mut single = batch_commitment(who, shard);
+        single.vrf_output = VrfOutputData {
+            pre_output: [1u8; 32],
+            proof: [2u8; 64],
+        };
+        assert_noop!(
+            FlPow::submit_commitment(RuntimeOrigin::signed(who), single),
+            crate::Error::<Test>::DuplicateCommitment,
+        );
+    });
+}
+
+#[test]
+fn a_batch_rejects_malformed_leaves_and_outside_leaders() {
+    new_test_ext().execute_with(|| {
+        System::set_block_number(3);
+        let assignments = setup_batch_task(&[1, 2, 3, 4]);
+        let (leader, _) = assignments[0];
+        let (who, shard) = assignments[1];
+
+        assert_noop!(
+            FlPow::submit_commitment_batch(RuntimeOrigin::signed(leader), 0, 1, batch(vec![])),
+            crate::Error::<Test>::EmptyCommitmentBatch,
+        );
+
+        let good = sign_leaf(who, batch_commitment(who, shard));
+        // Account 50 is funded but holds no assignment on the task.
+        assert_noop!(
+            FlPow::submit_commitment_batch(
+                RuntimeOrigin::signed(50),
+                0,
+                1,
+                batch(vec![good.clone()])
+            ),
+            crate::Error::<Test>::BatchLeaderNotAssigned,
+        );
+        // The batch header must match every leaf.
+        assert_noop!(
+            FlPow::submit_commitment_batch(RuntimeOrigin::signed(leader), 0, 2, batch(vec![good])),
+            crate::Error::<Test>::BatchLeafMismatch,
+        );
+
+        // A leaf may not bring its own VRF output or submission height.
+        let mut with_vrf = batch_commitment(who, shard);
+        with_vrf.vrf_output.pre_output = [9u8; 32];
+        assert_noop!(
+            FlPow::submit_commitment_batch(
+                RuntimeOrigin::signed(leader),
+                0,
+                1,
+                batch(vec![sign_leaf(who, with_vrf)])
+            ),
+            crate::Error::<Test>::BatchLeafMismatch,
+        );
+        let mut with_height = batch_commitment(who, shard);
+        with_height.submitted_at = 2;
+        assert_noop!(
+            FlPow::submit_commitment_batch(
+                RuntimeOrigin::signed(leader),
+                0,
+                1,
+                batch(vec![sign_leaf(who, with_height)])
+            ),
+            crate::Error::<Test>::BatchLeafMismatch,
+        );
+
+        // A leaf of a registered worker that holds no assignment here.
+        let outsider = (1u64..=4)
+            .find(|w| !assignments.iter().any(|&(a, _)| a == *w))
+            .expect("an unassigned worker");
+        assert_noop!(
+            FlPow::submit_commitment_batch(
+                RuntimeOrigin::signed(leader),
+                0,
+                1,
+                batch(vec![sign_leaf(outsider, batch_commitment(outsider, 0))])
+            ),
+            crate::Error::<Test>::WorkerNotAssigned,
+        );
+
+        // Field verification still runs on every leaf.
+        let mut short = batch_commitment(who, shard);
+        short.num_steps = 10;
+        assert_noop!(
+            FlPow::submit_commitment_batch(
+                RuntimeOrigin::signed(leader),
+                0,
+                1,
+                batch(vec![sign_leaf(who, short)])
+            ),
+            crate::Error::<Test>::InsufficientSteps,
+        );
+    });
+}
+
+#[test]
+fn batched_leaves_resolve_one_by_one_through_the_audit_queue() {
+    new_test_ext().execute_with(|| {
+        System::set_block_number(3);
+        let assignments = setup_batch_task(&[1, 2, 3, 4]);
+        let (leader, _) = assignments[0];
+        let leaves: Vec<_> = assignments
+            .iter()
+            .map(|&(who, shard)| sign_leaf(who, batch_commitment(who, shard)))
+            .collect();
+        assert_ok!(FlPow::submit_commitment_batch(
+            RuntimeOrigin::signed(leader),
+            0,
+            1,
+            batch(leaves),
+        ));
+        for &(who, _) in &assignments {
+            assert!(FlPow::has_unresolved_audit_work(1, &who));
+        }
+
+        System::set_block_number(4);
+        let _ = <FlPow as Hooks<u64>>::on_initialize(4);
+        assert!(FlPow::queued_audit_selections(4).is_empty());
+        assert_eq!(FlPow::pending_selections_by_task(0), 0);
+        let pending = FlPow::pending_audits(0);
+        for &(who, shard) in &assignments {
+            let audited = pending
+                .iter()
+                .any(|entry| entry.worker == who && entry.shard_index == shard);
+            let key = crate::audit_key(0, &who, 1, shard);
+            // Each leaf either drew an audit (collateral stays escrowed) or
+            // was released on its own: no leaf rides on another's draw.
+            assert_eq!(
+                crate::CommitmentCollaterals::<Test>::contains_key(key),
+                audited,
+                "collateral of an unselected leaf is released at resolution"
+            );
+            assert_eq!(FlPow::pending_selections_by_epoch_worker(1, who), 0);
+        }
+    });
+}
+
+#[test]
+fn a_batch_leaf_needs_a_registered_worker_record() {
+    new_test_ext().execute_with(|| {
+        System::set_block_number(3);
+        let assignments = setup_batch_task(&[1, 2, 3, 4]);
+        let (leader, _) = assignments[0];
+        let (who, shard) = assignments[1];
+        crate::WorkerRecords::<Test>::remove(who);
+        assert_noop!(
+            FlPow::submit_commitment_batch(
+                RuntimeOrigin::signed(leader),
+                0,
+                1,
+                batch(vec![sign_leaf(who, batch_commitment(who, shard))])
+            ),
+            crate::Error::<Test>::WorkerRecordMissing,
+        );
+    });
+}
+
+#[test]
+fn batch_leaf_digest_is_bound_to_genesis_and_every_field() {
+    let commitment = GradientCommitmentData {
+        worker: 7u64,
+        task_id: 1,
+        shard_index: 2,
+        epoch: 3,
+        num_samples: 4,
+        num_steps: 5,
+        dp_sigma_quantized: 6,
+        dp_noise_commitment: [7u8; 32],
+        vrf_output: VrfOutputData::default(),
+        submitted_at: 0,
+        model_hash: [8u8; 32],
+        verification_profile: VerificationProfile::V1Norm,
+        update_root: [9u8; 32],
+        masked_payload_hash: [10u8; 32],
+        params_id: [11u8; 32],
+        vector_meta: None,
+        dp_policy: None,
+        transcript_meta: None,
+    };
+    let base = crate::batch_leaf_message(&[1u8; 32], &commitment);
+    assert_ne!(base, crate::batch_leaf_message(&[2u8; 32], &commitment));
+    let mut changed = commitment.clone();
+    changed.update_root[0] ^= 1;
+    assert_ne!(base, crate::batch_leaf_message(&[1u8; 32], &changed));
+    let mut changed = commitment;
+    changed.shard_index += 1;
+    assert_ne!(base, crate::batch_leaf_message(&[1u8; 32], &changed));
 }

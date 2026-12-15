@@ -1,6 +1,20 @@
 # FLChain Interface & Compatibility Inventory
 
-## Current candidate: runtime 56 / FL protocol 13
+## Current candidate: runtime 57 / FL protocol 13
+
+See [ADR 0094](adr/0094-commitment-batches.md). Spec 57 builds on spec 56.
+fl-pow adds `submit_commitment_batch` (call index 21): an assigned worker
+posts up to `MaxBatchLeaves` (32) commitments, each signed by its own worker
+over `FLCHAIN-BATCH-LEAF-V1`, the genesis hash and the commitment. New
+errors `EmptyCommitmentBatch`, `InvalidLeafSignature`, `BatchLeafMismatch`
+and `BatchLeaderNotAssigned` and the event `CommitmentBatchSubmitted` are
+appended after the existing variants. `submit_commitment` behaves as before.
+No storage item, existing call index, event or error changes.
+
+Python accepts spec 57 only and does not build batches yet. FL protocol
+stays 13. Upgrade node and daemons together.
+
+## Runtime 56 / FL protocol 13
 
 See [ADR 0093](adr/0093-verifier-fingerprint-index.md). Spec 56 builds on
 spec 55. `pallet-task-registry` adds two storage items,
