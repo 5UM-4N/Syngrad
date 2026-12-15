@@ -6,31 +6,73 @@
 //! `frame-benchmarking`-generated constants once benchmarks run on target
 //! hardware (see `docs/BENCHMARKING.md`). Tests use the `()` implementation.
 //!
-//! [`WeightInfo::submit_commitment`] used to be dominated by on-chain VSS
-//! NIZK verification (tens of 2048-bit modexps, ~1.25 s in wasm32, more than
-//! the normal-class block budget). Spec 40 removed that verification
-//! (ADR 0047) and spec 44 removed the proofs themselves (ADR 0055); the
-//! submission now validates the commitment structure and verifies the VRF.
-//! The bound below is a conservative over-estimate pending on-hardware
-//! benchmarking.
+//! Spec 55 (ADR 0092) sets the hot-path compute from `frame-omni-bencher`
+//! runs of the runtime WASM (`benchmarking.rs`, `docs/BENCHMARKING.md`) and
+//! multiplies every measured compute figure by [`COMPUTE_MARGIN`], so a
+//! validator about three times slower than the 4-vCPU 2.3 GHz measurement
+//! host still finishes a full block inside its slot. Storage access is
+//! charged through `T::DbWeight`, which the runtime now sets to RocksDB
+//! reference costs (25 us per read, 100 us per write) instead of zero.
+//! Calls that have no benchmark keep their earlier hand-tuned compute, which
+//! now also pays for its declared reads and writes.
 
 use core::marker::PhantomData;
 use frame_support::traits::Get;
 use frame_support::weights::Weight;
 
-/// `ref_time` (in ps; 1 s = 1e12) charged for the non-storage work of one
-/// `submit_commitment`.
+/// Safety factor applied to every measured compute time below.
+pub const COMPUTE_MARGIN: u64 = 3;
+
+/// One microsecond of `ref_time` (ps).
+const US: u64 = 1_000_000;
+
+/// `ref_time` (ps; 1 s = 1e12) for the non-storage work of one
+/// `submit_commitment`, with the margin applied:
 ///
-/// Since spec 44 (ADR 0055) a commitment carries no VSS proofs, so what
-/// remains is two sr25519 VRF evaluations and the transcript/DP policy
-/// checks. 20 ms is a deliberate over-estimate of that work pending
-/// on-hardware benchmarks; it is unchanged from spec 40 so the bound only
-/// gets looser.
-const SUBMIT_VERIFY_REF_TIME: u64 = 20_000_000_000;
+/// * two sr25519 VRF verifications, measured at ~0.35 ms each with the
+///   runtime's schnorrkel code (the wasm runtime cannot build a proof, so this
+///   part is measured off-chain);
+/// * the storage-side steps measured in wasm by `submit_commitment_storage`:
+///   116 us + 0.68 us per commitment already in the task (at most 64) +
+///   0.60 us of trie-size noise per queued selection (charged at 64).
+///
+/// Before spec 55 this was a flat 20 ms over-estimate.
+const SUBMIT_VERIFY_REF_TIME: u64 = COMPUTE_MARGIN * (2 * 350 * US + (116 + 44 + 39) * US);
 
 /// PoV/proof-size allowance (bytes) for a commitment submission: the bounded
 /// commitment payload plus the storage proof it reads/writes.
 const SUBMIT_PROOF_SIZE: u64 = 16 * 1024;
+
+/// Spec 55 audit queue, measured in wasm (ADR 0092), margin applied.
+/// Pin the height's entropy: 17.9 us, 5 reads, 1 write.
+const AUDIT_QUEUE_PIN_REF_TIME: u64 = COMPUTE_MARGIN * 18 * US;
+/// A drain that finds nothing due: 7.0 us, 3 reads, 1 write.
+const AUDIT_QUEUE_BASE_REF_TIME: u64 = COMPUTE_MARGIN * 7 * US;
+/// Peek one entry and evaluate its draw (not separately measurable; both
+/// resolve figures below already include one full drain around the entry).
+const AUDIT_QUEUE_STEP_REF_TIME: u64 = COMPUTE_MARGIN * 10 * US;
+/// Unselected path, whole one-entry drain: 85.6 us, 11 reads, 10 writes.
+const RESOLVE_UNSELECTED_REF_TIME: u64 = COMPUTE_MARGIN * 86 * US;
+/// Committee path, whole one-entry drain: 203 us + 17.5 us per verifier in
+/// the pool, 24 + 4 per verifier reads, 23 writes.
+const RESOLVE_COMMITTEE_BASE_REF_TIME: u64 = COMPUTE_MARGIN * 204 * US;
+const RESOLVE_COMMITTEE_PER_VERIFIER_REF_TIME: u64 = COMPUTE_MARGIN * 18 * US;
+
+/// The committee path of one resolved selection: schedule the audit, pin its
+/// beacon, snapshot the policy, scan the whole bounded verifier pool for
+/// bonded verifiers that declared the policy's runtime fingerprint (4 reads
+/// each), then record the committee, vote deadlines and verifier
+/// liabilities. Charged at the pool bound, not its current size.
+fn resolve_committee_weight<T: crate::Config>() -> Weight {
+    let verifiers = u64::from(<T as flchain_task_registry::Config>::MaxVerifiers::get());
+    T::DbWeight::get()
+        .reads_writes(24u64.saturating_add(verifiers.saturating_mul(4)), 23)
+        .saturating_add(Weight::from_parts(
+            RESOLVE_COMMITTEE_BASE_REF_TIME
+                .saturating_add(verifiers.saturating_mul(RESOLVE_COMMITTEE_PER_VERIFIER_REF_TIME)),
+            16 * 1024 + verifiers.saturating_mul(4096),
+        ))
+}
 
 pub trait WeightInfo {
     fn update_worker_record() -> Weight;
@@ -53,9 +95,18 @@ pub trait WeightInfo {
     /// `entries` = `MaxVerifiedCommitmentsPerTask` bound scanned for a
     /// current-epoch commitment.
     fn skip_empty_task_epoch(entries: u32) -> Weight;
-    /// Weight of the `on_initialize` audit-resolution hook for up to `selections`
-    /// pending audit selections at this block.
-    fn on_initialize(selections: u32) -> Weight;
+    /// Spec 55 audit-selection queue: pin the resolution entropy of the
+    /// current height in `on_initialize`.
+    fn audit_queue_pin() -> Weight;
+    /// Spec 55: cursor read/write paid once per drain call.
+    fn audit_queue_base() -> Weight;
+    /// Spec 55: one queue step: read a height's length/entropy or peek one
+    /// entry and evaluate its draw (including the pending-audit check).
+    fn audit_queue_step() -> Weight;
+    /// Spec 55: resolve one entry after its draw is known. `draws_committee`
+    /// is the expensive path (selected, or meets an earlier-requested audit):
+    /// schedule the audit, pin its beacon and draw a verifier committee.
+    fn resolve_audit_selection(draws_committee: bool) -> Weight;
 }
 
 /// `DbWeight`-derived conservative weights.
@@ -63,33 +114,33 @@ pub struct SubstrateWeight<T>(PhantomData<T>);
 
 impl<T: crate::Config> WeightInfo for SubstrateWeight<T> {
     fn update_worker_record() -> Weight {
-        T::DbWeight::get().reads_writes(1, 1)
+        // Measured 10.0 us, 1 read, 1 write.
+        T::DbWeight::get()
+            .reads_writes(1, 1)
+            .saturating_add(Weight::from_parts(COMPUTE_MARGIN * 10 * US, 0))
     }
 
     fn submit_commitment() -> Weight {
-        // Reads: task, assignments (also scanned for the fail-closed cohort
-        // check), worker record, dedup key, difficulty, DP budget
-        // limit and worker/task DP spend.
-        // Writes: pending audits, audit selections and both reward-escrow
-        // counters, the task-level completion counter, verified commitments,
-        // the lightweight V2 shard index, dedup key, epoch range and DP
-        // spend. Plus the VRF verification ref_time and proof size.
+        // Measured: 24 reads and 12 writes on the storage side (task,
+        // assignments, capabilities, bonds, DP budget, dataset commitment,
+        // transcript/payload flags, difficulty, worker record, parent hash,
+        // collateral reserve, queue length, counters, verified commitments,
+        // V2 shard index, dedup key, epoch range and the commitment
+        // observer). One extra write is declared as headroom.
         T::DbWeight::get()
-            .reads_writes(11, 10)
+            .reads_writes(24, 13)
             .saturating_add(Weight::from_parts(
                 SUBMIT_VERIFY_REF_TIME,
                 SUBMIT_PROOF_SIZE,
             ))
-            // Spec 50: reserve eligibility and bounded verifier liability accounting.
-            .saturating_add(T::DbWeight::get().reads(1))
-            // Spec 52: per-commitment collateral reserve (account, reserves,
-            // collateral record).
-            .saturating_add(T::DbWeight::get().reads_writes(2, 3))
     }
 
     fn register_vrf_key() -> Weight {
-        // WorkerRecord + immutable registration/beacon blocks.
-        T::DbWeight::get().reads_writes(3, 3)
+        // WorkerRecord + immutable registration/beacon blocks. Measured
+        // 14.5 us, 1 read, 3 writes.
+        T::DbWeight::get()
+            .reads_writes(3, 3)
+            .saturating_add(Weight::from_parts(COMPUTE_MARGIN * 15 * US, 0))
     }
 
     fn resolve_audit() -> Weight {
@@ -305,47 +356,39 @@ impl<T: crate::Config> WeightInfo for SubstrateWeight<T> {
             ))
     }
 
-    fn on_initialize(selections: u32) -> Weight {
-        let n = selections as u64;
-        // Takes the per-block selection list and, per selection, derives audit
-        // entropy, releases both delayed-selection counters (task and
-        // epoch/worker) and may push a pending audit plus its unresolved-audit
-        // counter. Selected work also snapshots policy, reads the bounded
-        // verifier pool/fallback and may write a committee, beacon and
-        // deadline. Charge every item as that worst case; the hook cannot know
-        // the draw result before execution.
+    fn audit_queue_pin() -> Weight {
+        // Queue length, the three previous block hashes, the entropy slot.
         T::DbWeight::get()
-            .reads_writes(
-                // Spec 52: +3/+3 per selection to release its collateral or
-                // withhold a dropped selection's contribution.
-                n.saturating_mul(16).saturating_add(2),
-                n.saturating_mul(13).saturating_add(1),
-            )
-            .saturating_add(Weight::from_parts(
-                n.saturating_mul(100_000_000),
-                n.saturating_mul(16 * 1024),
-            ))
-            // Spec 50: reserve eligibility and bounded verifier liability accounting.
-            .saturating_add(
-                T::DbWeight::get()
-                    .reads_writes(
-                        n.saturating_mul(
-                            257 + 4 * u64::from(
-                                <T as flchain_task_registry::Config>::MaxVerifiers::get(),
-                            ),
-                        ),
-                        n.saturating_mul(129),
-                    )
-                    .saturating_add(Weight::from_parts(
-                        n.saturating_mul(50_000_000),
-                        n.saturating_mul(
-                            128 * 4096
-                                + u64::from(
-                                    <T as flchain_task_registry::Config>::MaxVerifiers::get(),
-                                ) * 4096,
-                        ),
-                    )),
-            )
+            .reads_writes(5, 1)
+            .saturating_add(Weight::from_parts(AUDIT_QUEUE_PIN_REF_TIME, 0))
+    }
+
+    fn audit_queue_base() -> Weight {
+        // Cursor read/write plus one empty-height check.
+        T::DbWeight::get()
+            .reads_writes(3, 1)
+            .saturating_add(Weight::from_parts(AUDIT_QUEUE_BASE_REF_TIME, 0))
+    }
+
+    fn audit_queue_step() -> Weight {
+        // Height length + pinned entropy (or the entry), and the task's
+        // PendingAudits vector for the pending-audit check.
+        T::DbWeight::get()
+            .reads(3)
+            .saturating_add(Weight::from_parts(AUDIT_QUEUE_STEP_REF_TIME, 4 * 1024))
+    }
+
+    fn resolve_audit_selection(draws_committee: bool) -> Weight {
+        if draws_committee {
+            resolve_committee_weight::<T>()
+        } else {
+            // Remove the entry, settle the commitment collateral (record,
+            // reserve, account) and release both delayed-selection counters
+            // plus the worker's open-work counter.
+            T::DbWeight::get()
+                .reads_writes(11, 10)
+                .saturating_add(Weight::from_parts(RESOLVE_UNSELECTED_REF_TIME, 4 * 1024))
+        }
     }
 }
 
@@ -433,10 +476,20 @@ impl WeightInfo for () {
                 .saturating_add((entries as u64).saturating_mul(64)),
         )
     }
-    fn on_initialize(selections: u32) -> Weight {
-        Weight::from_parts(
-            (selections as u64).saturating_mul(100_000_000),
-            (selections as u64).saturating_mul(16 * 1024),
-        )
+    fn audit_queue_pin() -> Weight {
+        Weight::from_parts(1_000_000, 0)
+    }
+    fn audit_queue_base() -> Weight {
+        Weight::from_parts(1_000_000, 0)
+    }
+    fn audit_queue_step() -> Weight {
+        Weight::from_parts(1_000_000, 0)
+    }
+    fn resolve_audit_selection(draws_committee: bool) -> Weight {
+        if draws_committee {
+            Weight::from_parts(100_000_000, 16 * 1024)
+        } else {
+            Weight::from_parts(10_000_000, 1024)
+        }
     }
 }

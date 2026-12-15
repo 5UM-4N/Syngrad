@@ -243,6 +243,15 @@ impl crate::V2CommitmentProvider<u64> for MockCommitments {
             shards
         })
     }
+
+    #[cfg(feature = "runtime-benchmarks")]
+    fn bench_set_commitments(task_id: u64, epoch: u32, infos: Vec<crate::V2CommitmentInfo<u64>>) {
+        V2_COMMITMENTS.with(|cell| {
+            let mut cell = cell.borrow_mut();
+            cell.retain(|(task, ep, _)| !(*task == task_id && *ep == epoch));
+            cell.extend(infos.into_iter().map(|info| (task_id, epoch, info)));
+        });
+    }
 }
 
 pub struct MockSketchStatus;

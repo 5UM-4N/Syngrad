@@ -1,15 +1,147 @@
 //! Benchmarks for the FL-PoW pallet.
 //!
-//! Only calls whose setup is expressible inside the runtime are covered:
-//! `update_worker_record` and `register_vrf_key`. `submit_commitment` and the
-//! audit-committee calls are NOT benchmarked here. `submit_commitment`
-//! verifies an sr25519 VRF proof, and a proof cannot be produced inside the
-//! wasm runtime (no VRF signing host function), so its weight stays a
-//! hand-tuned over-estimate (see `weights.rs`).
+//! `submit_commitment` verifies an sr25519 VRF proof, and a proof cannot be
+//! produced inside the wasm runtime (no VRF signing host function). So the
+//! call is measured in two parts: the VRF check off-chain with the same
+//! schnorrkel code (see `docs/BENCHMARKING.md`), and every storage step after
+//! it here (`submit_commitment_storage`). Spec 55 (ADR 0092) adds the
+//! audit-selection queue: pinning, the empty drain, and resolving one entry on
+//! the unselected path and on the committee-drawing path.
 
 use super::*;
 use frame_benchmarking::v2::*;
+use frame_support::{BoundedVec, traits::Get, weights::Weight};
 use frame_system::RawOrigin;
+
+const TASK: flchain_task_registry::TaskId = 7;
+const EPOCH: u32 = 1;
+/// Pinned entropy for the queue benchmarks; the pre-output is searched so the
+/// draw lands on the path being measured.
+const BENCH_ENTROPY: [u8; 32] = [0x5a; 32];
+const FINGERPRINT: [u8; 32] = [1u8; 32];
+
+fn insert_bench_task<T: Config>() {
+    flchain_task_registry::Tasks::<T>::insert(
+        TASK,
+        flchain_task_registry::TrainingTaskData {
+            id: TASK,
+            epoch: EPOCH,
+            model_hash: [3u8; 32],
+            model: flchain_task_registry::ModelSpecData {
+                name: b"bench-1t".to_vec().try_into().expect("name"),
+                parameter_count: 1_000_000_000_000,
+                num_shards: 1,
+                model_hash: [3u8; 32],
+            },
+            min_train_steps: 1,
+            crt_primes: sp_std::vec![59u64].try_into().expect("primes"),
+            status: flchain_task_registry::TaskStatus::Assigned,
+            verification_profile: flchain_task_registry::VerificationProfile::V2Sketch,
+            sketch_config: Some(flchain_task_registry::SketchConfig {
+                quantization_bits: 16,
+                max_l2_norm_quantized: 1u128 << 60,
+                sketch_dim: 256,
+                opened_coords_per_round: 256,
+                params_id: [5u8; 32],
+                min_worker_stake: 0,
+            }),
+            expected_round_cost: 1_000,
+            task_profile: Default::default(),
+            privacy_tier: flchain_task_registry::PrivacyTier::SpotCheck,
+        },
+    );
+}
+
+fn fund<T: Config>(who: &T::AccountId) {
+    use frame_support::traits::Currency;
+    use sp_runtime::SaturatedConversion;
+    <T as flchain_task_registry::Config>::Currency::make_free_balance_be(
+        who,
+        (1u128 << 100).saturated_into(),
+    );
+}
+
+/// A pre-output whose draw under `BENCH_ENTROPY` is `selected` (or not).
+fn pre_output_for<T: Config>(worker: &T::AccountId, selected: bool) -> [u8; 32] {
+    for i in 0u32..10_000 {
+        let mut pre = [0u8; 32];
+        pre[..4].copy_from_slice(&i.to_le_bytes());
+        let (_, _, hit) =
+            Pallet::<T>::audit_selection_draw(&selection::<T>(worker, pre), &BENCH_ENTROPY);
+        if hit == selected {
+            return pre;
+        }
+    }
+    panic!("no pre-output reaches the requested audit path");
+}
+
+fn selection<T: Config>(worker: &T::AccountId, pre: [u8; 32]) -> AuditSelectionOf<T> {
+    AuditSelectionData {
+        worker: worker.clone(),
+        task_id: TASK,
+        epoch: EPOCH,
+        shard_index: 0,
+        vrf_pre_output: pre,
+        submitted_at: 1_000,
+        num_leaves: 500,
+    }
+}
+
+/// The worst case for the pending-audit scan on the resolve path: the task's
+/// audit queue holds 63 other audits.
+fn fill_pending_audits<T: Config>() {
+    let cap = T::MaxVerifiedCommitmentsPerTask::get().saturating_sub(1);
+    let entries: Vec<_> = (0..cap)
+        .map(|i| AuditRequestOf::<T> {
+            worker: account("audited", i, 0),
+            task_id: TASK,
+            epoch: EPOCH,
+            shard_index: 0,
+            audit_score_parts: 0,
+            requested_at: 1_000,
+        })
+        .collect();
+    PendingAudits::<T>::insert(TASK, BoundedVec::try_from(entries).expect("fit"));
+}
+
+/// Lock the worker's collateral and queue its selection, due at `height`,
+/// with `BENCH_ENTROPY` already pinned for that height.
+fn queue_one<T: Config>(height: u64, selected: bool) -> T::AccountId {
+    let who: T::AccountId = account("worker", 0, 0);
+    fund::<T>(&who);
+    Pallet::<T>::lock_commitment_collateral(TASK, &who, EPOCH, 0).expect("collateral");
+    let pre = pre_output_for::<T>(&who, selected);
+    Pallet::<T>::queue_audit_selection(height, selection::<T>(&who, pre)).expect("queue");
+    AuditSelectionEntropy::<T>::insert(height, BENCH_ENTROPY);
+    who
+}
+
+/// `v` bonded verifiers that declare the default policy's fingerprint.
+fn bond_bench_verifiers<T: Config>(v: u32) {
+    AuditPolicies::<T>::insert(
+        0,
+        AuditExecutionPolicyData {
+            epsilon_quantized: 8_000_000,
+            epsilon_scale: 6,
+            min_reexecuted_steps: 3,
+            model_runtime_fingerprint: FINGERPRINT,
+            calibration_manifest_hash: [2u8; 32],
+        },
+    );
+    AuditPolicyCount::<T>::put(1);
+    DefaultAuditPolicy::<T>::put(0);
+    for i in 0..v {
+        let who: T::AccountId = account("verifier", i, 0);
+        fund::<T>(&who);
+        flchain_task_registry::Pallet::<T>::bond_verifier(RawOrigin::Signed(who.clone()).into())
+            .expect("bond");
+        flchain_task_registry::Pallet::<T>::set_verifier_runtime_fingerprints(
+            RawOrigin::Signed(who).into(),
+            BoundedVec::try_from(sp_std::vec![FINGERPRINT]).expect("fingerprint bound"),
+        )
+        .expect("fingerprint");
+    }
+}
 
 #[benchmarks]
 mod benchmarks {
@@ -35,6 +167,210 @@ mod benchmarks {
         _(RawOrigin::Signed(caller.clone()), [7u8; 32]);
 
         assert!(VrfKeyRegisteredAt::<T>::contains_key(&caller));
+    }
+
+    /// Every storage step of `submit_commitment` after the VRF check (which
+    /// is measured separately), with `n` commitments already in the task and
+    /// `q` selections already queued for the same height.
+    #[benchmark]
+    fn submit_commitment_storage(n: Linear<0, 63>, q: Linear<0, 63>) {
+        frame_system::Pallet::<T>::set_block_number(1_000u32.into());
+        insert_bench_task::<T>();
+        let record = |worker: T::AccountId| GradientCommitmentData {
+            worker,
+            task_id: TASK,
+            shard_index: 0,
+            epoch: EPOCH,
+            num_samples: 65_536,
+            num_steps: 500,
+            dp_sigma_quantized: 1_000_000,
+            dp_noise_commitment: [11u8; 32],
+            vrf_output: VrfOutputData {
+                pre_output: [12u8; 32],
+                proof: [13u8; 64],
+            },
+            submitted_at: 1,
+            model_hash: [3u8; 32],
+            verification_profile: flchain_task_registry::VerificationProfile::V2Sketch,
+            update_root: [1u8; 32],
+            masked_payload_hash: [4u8; 32],
+            params_id: [5u8; 32],
+            vector_meta: Some(VectorCommitmentMetaData {
+                vector_len: 201_277_440,
+                chunk_count: 4096,
+                quantization_version: V21_QUANTIZATION_VERSION,
+                payload_root: Some([2u8; 32]),
+            }),
+            dp_policy: Some(DpPolicyData {
+                sample_rate_milli: 10,
+                clip_norm_quantized: 1_000_000,
+                accountant_id: DP_ACCOUNTANT_ID_RDP,
+            }),
+            transcript_meta: Some(TrainingTranscriptMetaData {
+                training_commitment: [14u8; 32],
+                transcript_root: [15u8; 32],
+                num_leaves: 500,
+                scale_log2: 16,
+            }),
+        };
+        let existing: Vec<_> = (0..n).map(|i| record(account("other", i, 0))).collect();
+        VerifiedCommitments::<T>::insert(TASK, BoundedVec::try_from(existing).expect("fit"));
+        let delay = T::AuditEntropyDelayBlocks::get().max(1) as u64;
+        let resolve_at = 1_000u64 + delay;
+        for i in 0..q {
+            let queued: T::AccountId = account("queued", i, 0);
+            Pallet::<T>::queue_audit_selection(resolve_at, selection::<T>(&queued, [9u8; 32]))
+                .expect("queue");
+        }
+        let who: T::AccountId = account("worker", 0, 0);
+        fund::<T>(&who);
+        let commitment = record(who.clone());
+
+        #[block]
+        {
+            let _ = SubmittedCommitments::<T>::get((&who, TASK, EPOCH, 0u16));
+            let task = flchain_task_registry::Pallet::<T>::tasks(TASK).expect("task");
+            let _ = flchain_task_registry::Pallet::<T>::task_accepts_new_work(TASK);
+            let a = flchain_task_registry::Pallet::<T>::assignments_for(TASK);
+            let _ = flchain_task_registry::Pallet::<T>::assignments_have_required_cohort(&a, 0);
+            let _ = flchain_task_registry::WorkerCapabilities::<T>::contains_key(&who);
+            let _ = flchain_task_registry::Pallet::<T>::worker_bond_is_sufficient(&who);
+            let _ = DpBudgetLimit::<T>::get();
+            let _ = flchain_task_registry::Pallet::<T>::dataset_commitment_at(TASK, &who, EPOCH);
+            let _ = RequireTranscript::<T>::get();
+            let _ = RequirePayloadRoot::<T>::get();
+            let _ = CurrentDifficultyK::<T>::get();
+            let _ = WorkerRecords::<T>::get(&who);
+            let _ = frame_system::Pallet::<T>::parent_hash();
+            Pallet::<T>::lock_commitment_collateral(TASK, &who, EPOCH, 0).expect("collateral");
+            Pallet::<T>::queue_audit_selection(
+                resolve_at,
+                AuditSelectionData {
+                    worker: who.clone(),
+                    task_id: TASK,
+                    epoch: EPOCH,
+                    shard_index: 0,
+                    vrf_pre_output: [9u8; 32],
+                    submitted_at: 1_000,
+                    num_leaves: 500,
+                },
+            )
+            .expect("queue");
+            let shards = VerifiedCommitments::<T>::try_mutate(TASK, |entries| {
+                entries.try_push(commitment.clone()).map_err(|_| ())?;
+                let mut shards: BoundedVec<u16, T::MaxVerifiedCommitmentsPerTask> =
+                    Default::default();
+                for entry in entries.iter().filter(|e| e.epoch == EPOCH) {
+                    if !shards.contains(&entry.shard_index) {
+                        shards.try_push(entry.shard_index).map_err(|_| ())?;
+                    }
+                }
+                Ok::<_, ()>(shards)
+            })
+            .expect("push");
+            VerifiedV2CommitmentShards::<T>::insert(TASK, EPOCH, shards);
+            SubmittedCommitments::<T>::insert((&who, TASK, EPOCH, 0u16), true);
+            EpochSubmissionRange::<T>::mutate(TASK, EPOCH, |range| {
+                *range = Some((1_000, 1_000));
+            });
+            T::CommitmentObserver::on_verified_commitment(
+                TASK,
+                EPOCH,
+                &who,
+                0,
+                65_536,
+                500,
+                matches!(
+                    task.verification_profile,
+                    flchain_task_registry::VerificationProfile::V2Sketch
+                ),
+            );
+        }
+        assert!(SubmittedCommitments::<T>::get((&who, TASK, EPOCH, 0u16)));
+    }
+    /// Pin the entropy of a height that has queued selections.
+    #[benchmark]
+    fn audit_queue_pin() {
+        frame_system::Pallet::<T>::set_block_number(1_000u32.into());
+        insert_bench_task::<T>();
+        let who: T::AccountId = account("worker", 0, 0);
+        Pallet::<T>::queue_audit_selection(1_005, selection::<T>(&who, [9u8; 32])).expect("queue");
+        frame_system::Pallet::<T>::set_block_number(1_005u32.into());
+
+        #[block]
+        {
+            let _ = Pallet::<T>::pin_audit_selection_entropy(1_005);
+        }
+        assert!(AuditSelectionEntropy::<T>::contains_key(1_005));
+    }
+
+    /// A drain that finds nothing due: cursor read, one empty-height step,
+    /// cursor write.
+    #[benchmark]
+    fn audit_queue_empty_drain() {
+        frame_system::Pallet::<T>::set_block_number(1_005u32.into());
+        AuditSelectionCursor::<T>::put((1_005u64, 0u32));
+
+        #[block]
+        {
+            let _ = Pallet::<T>::drain_audit_selections(1_005, Weight::MAX);
+        }
+        assert_eq!(AuditSelectionCursor::<T>::get(), Some((1_006, 0)));
+    }
+
+    /// Drain one due entry whose draw is NOT selected and that has no other
+    /// pending audit: the collateral is released and the counters settle.
+    #[benchmark]
+    fn audit_queue_resolve_unselected() {
+        frame_system::Pallet::<T>::set_block_number(1_000u32.into());
+        insert_bench_task::<T>();
+        fill_pending_audits::<T>();
+        let who = queue_one::<T>(1_005, false);
+        frame_system::Pallet::<T>::set_block_number(1_005u32.into());
+        AuditSelectionCursor::<T>::put((1_005u64, 0u32));
+
+        #[block]
+        {
+            let _ = Pallet::<T>::drain_audit_selections(1_005, Weight::MAX);
+        }
+        assert!(Pallet::<T>::queued_audit_selections(1_005).is_empty());
+        assert!(!CommitmentCollaterals::<T>::contains_key(crate::audit_key(
+            TASK, &who, EPOCH, 0
+        )));
+    }
+
+    /// Drain one due entry whose draw IS selected: the audit is scheduled, its
+    /// policy snapshotted and a committee drawn from `v` fingerprint-matching
+    /// verifiers (each one read and checked).
+    #[benchmark]
+    fn audit_queue_resolve_committee(v: Linear<7, 64>) {
+        frame_system::Pallet::<T>::set_block_number(1_000u32.into());
+        insert_bench_task::<T>();
+        bond_bench_verifiers::<T>(v);
+        // Leave room for this worker's audit in the per-task queue.
+        let cap = T::MaxVerifiedCommitmentsPerTask::get().saturating_sub(2);
+        let entries: Vec<_> = (0..cap)
+            .map(|i| AuditRequestOf::<T> {
+                worker: account("audited", i, 0),
+                task_id: TASK,
+                epoch: EPOCH,
+                shard_index: 0,
+                audit_score_parts: 0,
+                requested_at: 1_000,
+            })
+            .collect();
+        PendingAudits::<T>::insert(TASK, BoundedVec::try_from(entries).expect("fit"));
+        let who = queue_one::<T>(1_005, true);
+        frame_system::Pallet::<T>::set_block_number(1_005u32.into());
+        AuditSelectionCursor::<T>::put((1_005u64, 0u32));
+
+        #[block]
+        {
+            let _ = Pallet::<T>::drain_audit_selections(1_005, Weight::MAX);
+        }
+        let key = crate::audit_key(TASK, &who, EPOCH, 0);
+        let members = AuditCommittees::<T>::get(key).expect("committee drawn");
+        assert_eq!(members.len() as u32, T::MaxAuditCommittee::get().min(v));
     }
 
     impl_benchmark_test_suite!(Pallet, crate::tests::new_test_ext(), crate::tests::Test);

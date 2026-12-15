@@ -131,6 +131,16 @@ pub trait V2CommitmentProvider<AccountId> {
         }
         shards
     }
+
+    /// Benchmark hook: replace the task's verified V2 commitments so the round
+    /// benchmarks can set up `n` committed workers.
+    #[cfg(feature = "runtime-benchmarks")]
+    fn bench_set_commitments(
+        _task_id: flchain_task_registry::TaskId,
+        _epoch: u32,
+        _infos: sp_std::vec::Vec<V2CommitmentInfo<AccountId>>,
+    ) {
+    }
 }
 
 impl<AccountId> V2CommitmentProvider<AccountId> for () {
