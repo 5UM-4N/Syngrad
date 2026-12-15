@@ -74,11 +74,11 @@ every input change runs a refresh. Tests do:
   times three, plus 24 reads and 23 writes: about 3.6 ms, down from about
   13.5 ms. `open_audit_challenge` and `retry_audit_committee` drop the
   4 reads per pooled verifier.
-* With the ADR 0092 accounting (submission 4.6 ms, a settled audit about
-  10.9 ms, 25 % audit rate), a commitment costs about 9.4 ms end to end
-  instead of about 11.9 ms: about 106 commitments per block instead of
-  about 84, and a 24,975-commitment round takes about 235 blocks (about
-  11.8 min) instead of about 300 (about 15 min).
+* With the ADR 0092 accounting (submission about 6.3 ms, a settled audit
+  about 10.9 ms, 25 % audit rate), a commitment costs about 11.1 ms end to
+  end instead of about 13.6 ms: about 90 commitments per block instead of
+  about 73, and a 24,975-commitment round takes about 280 blocks (about
+  14 min) instead of about 340 (about 17 min).
 * Index maintenance moves cost to the rare paths. Bond calls and
   `set_verifier_runtime_fingerprints` pay one remove plus one insert
   (measured with every entry full). Each verifier slash pays one remove, so
