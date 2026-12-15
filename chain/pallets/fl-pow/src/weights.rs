@@ -40,8 +40,11 @@ const US: u64 = 1_000_000;
 /// `close_audit_vote`, measured (spec 55): settled 75.3 + 7.86·m µs;
 /// inconclusive 251.4 + 52.7·m + 6.55·l µs (m members slashed, l
 /// liabilities released). x3 margin, rounded up.
-const CLOSE_SETTLED_BASE_REF_TIME: u64 = COMPUTE_MARGIN * 76 * US;
+const CLOSE_SETTLED_BASE_REF_TIME: u64 = COMPUTE_MARGIN * 93 * US;
 const CLOSE_SETTLED_PER_MEMBER_REF_TIME: u64 = COMPUTE_MARGIN * 8 * US;
+/// Each committed member that withheld its reveal on a settled close is
+/// slashed: measured 46.7 us, 3 reads, 3 writes (`close_audit_vote_settled_missed`).
+const CLOSE_MISSED_REVEAL_REF_TIME: u64 = COMPUTE_MARGIN * 47 * US;
 const CLOSE_INCONCLUSIVE_BASE_REF_TIME: u64 = COMPUTE_MARGIN * 252 * US;
 const CLOSE_INCONCLUSIVE_PER_MEMBER_REF_TIME: u64 = COMPUTE_MARGIN * 53 * US;
 const CLOSE_PER_LIABILITY_REF_TIME: u64 = COMPUTE_MARGIN * 7 * US;
@@ -118,8 +121,9 @@ pub trait WeightInfo {
     /// schedule the audit, pin its beacon and draw a verifier committee.
     fn resolve_audit_selection(draws_committee: bool) -> Weight;
     /// Spec 55: actual weight of a `close_audit_vote` that settled a verdict,
-    /// for a committee of `members` of whom `committed` committed a vote.
-    fn close_audit_settled(members: u32, committed: u32) -> Weight;
+    /// for a committee of `members` of whom `committed` committed a vote and
+    /// `missed` of those never revealed and were slashed.
+    fn close_audit_settled(members: u32, committed: u32, missed: u32) -> Weight;
     /// Spec 55: actual weight of a `close_audit_vote` that closed
     /// inconclusive: up to `committed` non-revealers slashed, the worker's
     /// missed reveal priced, `liable` verifier liabilities released.
@@ -216,7 +220,7 @@ impl<T: crate::Config> WeightInfo for SubstrateWeight<T> {
         // Declared worst case: every member committed and is slashed, and
         // the largest liability set (128) is released. The call refunds to
         // `close_audit_settled` / `close_audit_inconclusive`.
-        close_settled_weight::<T>(votes, votes).max(close_inconclusive_weight::<T>(
+        close_settled_weight::<T>(votes, votes, votes).max(close_inconclusive_weight::<T>(
             votes,
             votes,
             MAX_AUDIT_LIABLE,
@@ -393,8 +397,8 @@ impl<T: crate::Config> WeightInfo for SubstrateWeight<T> {
         }
     }
 
-    fn close_audit_settled(members: u32, committed: u32) -> Weight {
-        close_settled_weight::<T>(members, committed)
+    fn close_audit_settled(members: u32, committed: u32, missed: u32) -> Weight {
+        close_settled_weight::<T>(members, committed, missed)
     }
 
     fn close_audit_inconclusive(members: u32, committed: u32, liable: u32) -> Weight {
@@ -411,13 +415,19 @@ const MAX_AUDIT_LIABLE: u32 = 128;
 const CLOSE_OBSERVER_READS: u64 = 8;
 const CLOSE_OBSERVER_WRITES: u64 = 6;
 
-fn close_settled_weight<T: crate::Config>(members: u32, committed: u32) -> Weight {
+fn close_settled_weight<T: crate::Config>(members: u32, committed: u32, missed: u32) -> Weight {
     let m = u64::from(members.max(committed));
+    let s = u64::from(missed.min(committed));
     T::DbWeight::get()
-        .reads_writes(5 + m + CLOSE_OBSERVER_READS, 7 + m + CLOSE_OBSERVER_WRITES)
+        .reads_writes(
+            5 + m + 3 * s + CLOSE_OBSERVER_READS,
+            7 + m + 3 * s + CLOSE_OBSERVER_WRITES,
+        )
         .saturating_add(Weight::from_parts(
-            CLOSE_SETTLED_BASE_REF_TIME.saturating_add(m * CLOSE_SETTLED_PER_MEMBER_REF_TIME),
-            4_634 + m * 2_603,
+            CLOSE_SETTLED_BASE_REF_TIME
+                .saturating_add(m * CLOSE_SETTLED_PER_MEMBER_REF_TIME)
+                .saturating_add(s * CLOSE_MISSED_REVEAL_REF_TIME),
+            4_634 + m * 2_603 + s * 2_716,
         ))
 }
 
@@ -482,8 +492,11 @@ impl WeightInfo for () {
             (votes as u64).saturating_mul(256),
         )
     }
-    fn close_audit_settled(_members: u32, _committed: u32) -> Weight {
-        Weight::from_parts(100_000_000, 32 * 1024)
+    fn close_audit_settled(_members: u32, _committed: u32, missed: u32) -> Weight {
+        Weight::from_parts(
+            100_000_000u64.saturating_add(u64::from(missed).saturating_mul(5_000_000)),
+            32 * 1024,
+        )
     }
     fn close_audit_inconclusive(_members: u32, _committed: u32, _liable: u32) -> Weight {
         Weight::from_parts(150_000_000, 32 * 1024)

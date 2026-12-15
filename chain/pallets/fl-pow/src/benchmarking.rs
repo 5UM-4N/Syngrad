@@ -416,6 +416,44 @@ mod benchmarks {
         assert!(SettledAuditVotes::<T>::contains_key(key));
     }
 
+    /// `close_audit_vote` settling with quorum while `s` committed members
+    /// withheld their reveals: a full committee of `MaxAuditVotes`, the
+    /// first `s` members committed but never revealed and are slashed, the
+    /// rest revealed PASS. `s` stays within what still reaches the 2/3
+    /// threshold (10 of 32).
+    #[benchmark]
+    fn close_audit_vote_settled_missed(s: Linear<0, 10>) {
+        use frame_support::traits::NamedReservableCurrency;
+        let m = T::MaxAuditVotes::get();
+        frame_system::Pallet::<T>::set_block_number(1_000u32.into());
+        insert_bench_task::<T>();
+        let worker: T::AccountId = account("worker", 0, 0);
+        let (key, members) = open_audit_vote::<T>(&worker, m);
+        let missing = members[0].clone();
+        let before = <T as flchain_task_registry::Config>::Currency::reserved_balance_named(
+            &flchain_task_registry::VERIFIER_RESERVE_ID,
+            &missing,
+        );
+        let reveals: Vec<_> = members
+            .into_iter()
+            .skip(s as usize)
+            .map(|who| (who, true, 9_000u16))
+            .collect();
+        AuditVoteReveals::<T>::insert(key, BoundedVec::try_from(reveals).expect("reveal bound"));
+        AuditRevealDigests::<T>::insert(key, [4u8; 32]);
+        let caller: T::AccountId = whitelisted_caller();
+
+        #[extrinsic_call]
+        close_audit_vote(RawOrigin::Signed(caller), TASK, worker, EPOCH, 0);
+
+        assert!(SettledAuditVotes::<T>::contains_key(key));
+        let after = <T as flchain_task_registry::Config>::Currency::reserved_balance_named(
+            &flchain_task_registry::VERIFIER_RESERVE_ID,
+            &missing,
+        );
+        assert_eq!(s > 0, after < before);
+    }
+
     /// `close_audit_vote` worst case: `m` members committed and none
     /// revealed, the worker never committed its reveal digest. Every member
     /// and the worker are slashed, the collateral is forfeited, the pending

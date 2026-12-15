@@ -2759,11 +2759,13 @@ pub mod pallet {
             // (`MaxAuditVotes` members, every committed member slashed, a
             // full liability set released). Refund to what this close did.
             let mut committed = 0u32;
+            let mut missed = 0u32;
             // Slash commit-but-never-reveal.
             for (voter, commitment) in AuditVoteCommits::<T>::iter_prefix(key) {
                 let _ = commitment;
                 committed = committed.saturating_add(1);
                 if !reveals.iter().any(|(revealed, _, _)| revealed == &voter) {
+                    missed = missed.saturating_add(1);
                     flchain_task_registry::Pallet::<T>::slash_verifier_bond(
                         &voter,
                         T::MissedRevealSlashBps::get(),
@@ -2861,6 +2863,7 @@ pub mod pallet {
                     Ok(Some(<T as Config>::WeightInfo::close_audit_settled(
                         committee.len() as u32,
                         committed,
+                        missed,
                     ))
                     .into())
                 }

@@ -3231,6 +3231,83 @@ fn a_short_quorum_closes_inconclusive_and_slashes_non_revealers() {
     });
 }
 
+/// Spec 55 (ADR 0092): a close that settles with quorum while a committed
+/// member withheld its reveal slashes that member, and the refund counts the
+/// slash.
+#[test]
+fn a_settled_close_charges_for_the_member_it_slashed() {
+    new_test_ext().execute_with(|| {
+        System::set_block_number(1);
+        const WORKER: u64 = 47;
+        bond_verifiers(3);
+        let key = crate::audit_key(0, &WORKER, 1, 0);
+        assert!(FlPow::schedule_audit(0, &WORKER, 1, 0, 0, 1));
+        crate::AuditBeacons::<Test>::insert(key, ([0x55; 32], 50));
+        assert!(FlPow::draw_audit_committee(0, &WORKER, 1, 0));
+        let committee = FlPow::audit_committee_members(key).expect("base committee");
+        assert_eq!(committee.len(), 3);
+        assert_ok!(FlPow::commit_audit_reveal(
+            RuntimeOrigin::signed(WORKER),
+            0,
+            WORKER,
+            1,
+            0,
+            [0x47; 32],
+        ));
+        let votes: Vec<(u64, u16, [u8; 32])> = committee
+            .iter()
+            .enumerate()
+            .map(|(index, voter)| (*voter, 9_000u16, [(index as u8) + 1; 32]))
+            .collect();
+        for (voter, score, nonce) in &votes {
+            let commitment =
+                crate::audit_vote_commitment(voter, &key, 0, true, *score, &None, nonce);
+            assert_ok!(FlPow::commit_audit_vote(
+                RuntimeOrigin::signed(*voter),
+                0,
+                WORKER,
+                1,
+                0,
+                commitment
+            ));
+        }
+        System::set_block_number(11);
+        // Two of three reveal: 2/3 quorum still settles PASS.
+        for (voter, score, nonce) in votes.iter().take(2) {
+            assert_ok!(FlPow::reveal_audit_vote(
+                RuntimeOrigin::signed(*voter),
+                0,
+                WORKER,
+                1,
+                0,
+                true,
+                *score,
+                None,
+                *nonce
+            ));
+        }
+        let withheld = votes[2].0;
+        let bond_before = Balances::reserved_balance(withheld);
+        System::set_block_number(21);
+        let post = FlPow::close_audit_vote(RuntimeOrigin::signed(999), 0, WORKER, 1, 0)
+            .expect("close settles the verdict");
+        assert!(crate::SettledAuditVotes::<Test>::contains_key(key));
+        assert!(Balances::reserved_balance(withheld) < bond_before);
+        assert_eq!(
+            post.actual_weight,
+            Some(<() as crate::weights::WeightInfo>::close_audit_settled(
+                3, 3, 1
+            ))
+        );
+        assert_ne!(
+            post.actual_weight,
+            Some(<() as crate::weights::WeightInfo>::close_audit_settled(
+                3, 3, 0
+            ))
+        );
+    });
+}
+
 #[test]
 fn a_base_quorum_is_provisional_until_call_15_finalizes_it() {
     new_test_ext().execute_with(|| {
@@ -3296,7 +3373,8 @@ fn a_base_quorum_is_provisional_until_call_15_finalizes_it() {
             post.actual_weight,
             Some(<() as crate::weights::WeightInfo>::close_audit_settled(
                 committee.len() as u32,
-                2
+                2,
+                0
             ))
         );
         assert_eq!(FlPow::pending_audits(0).len(), 1);

@@ -61,7 +61,8 @@ pluggable and benchmark-ready.
 | `finalize_seed` | 32.0 us | 4 | 1 |
 | `commit_audit_vote` | 55.3 us | 4 | 1 |
 | `reveal_audit_vote` | 75.8 us | 6 | 1 |
-| `close_audit_vote_settled(m)` | 75.3 us + 7.9 us x m | 5 + m | 7 + m |
+| `close_audit_vote_settled(m)` | 92.5 us + 7.4 us x m | 5 + m | 7 + m |
+| `close_audit_vote_settled_missed(s)` (32 members, `s` slashed non-revealers) | + 46.7 us x s | + 3s | + 3s |
 | `close_audit_vote_inconclusive(m, l)` | 251 us + 52.7 us x m + 6.6 us x l | 27 + 4m + l | 23 + 4m + l |
 
 `p` is the number of earlier submitters in the round, `n` the participants,

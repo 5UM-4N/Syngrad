@@ -87,7 +87,8 @@ keep a block from being filled cheaply:
   commit and a reveal per committee member, and one `close_audit_vote`. With
   storage priced, `close_audit_vote` must declare its worst case (32 members,
   128 open liabilities, about 44 ms), so it now refunds to what the close did:
-  about 3 ms for a settled 7-member vote, about 10 ms when the vote is
+  about 3 ms for a settled 7-member vote (plus about 0.5 ms for each
+  committed member that withheld its reveal and is slashed), about 10 ms when the vote is
   inconclusive and every member is slashed. A settled audit uses about 11 ms
   of declared weight in total (about 2.7 ms per commitment at the 25 % rate),
   instead of about 40 ms without the refund.

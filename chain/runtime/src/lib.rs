@@ -2570,11 +2570,16 @@ mod weight_budget_tests {
         let votes = <Runtime as pallet_fl_pow::Config>::MaxAuditVotes::get();
         let committee = <Runtime as pallet_fl_pow::Config>::MaxAuditCommittee::get();
         let declared = FlPowW::close_audit(votes);
-        let settled = FlPowW::close_audit_settled(committee, committee);
+        let settled = FlPowW::close_audit_settled(committee, committee, 0);
+        // The most members that can withhold a reveal and still leave a 2/3
+        // quorum, each slashed on the settled path.
+        let settled_missed =
+            FlPowW::close_audit_settled(votes, votes, votes - (2 * votes).div_ceil(3));
         let inconclusive = FlPowW::close_audit_inconclusive(committee, committee, committee);
         // The declared weight is the worst case and still fits an extrinsic.
         assert!(declared.all_lte(max_extrinsic()));
         assert!(settled.all_lte(declared) && inconclusive.all_lte(declared));
+        assert!(settled_missed.all_lte(declared));
         // A normal seven-member close is refunded to a small fraction of it.
         assert!(
             settled.ref_time().saturating_mul(5) < declared.ref_time(),
