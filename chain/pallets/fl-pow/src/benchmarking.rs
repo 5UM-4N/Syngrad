@@ -11,7 +11,7 @@
 use super::*;
 use frame_benchmarking::v2::*;
 use frame_support::{BoundedVec, traits::Get, weights::Weight};
-use frame_system::RawOrigin;
+use frame_system::{RawOrigin, pallet_prelude::BlockNumberFor};
 
 const TASK: flchain_task_registry::TaskId = 7;
 const EPOCH: u32 = 1;
@@ -141,6 +141,26 @@ fn bond_bench_verifiers<T: Config>(v: u32) {
         )
         .expect("fingerprint");
     }
+}
+
+/// An audit of `worker` in its vote window: `m` bonded committee members,
+/// every one of whom committed a vote, the reveal deadline already past.
+fn open_audit_vote<T: Config>(worker: &T::AccountId, m: u32) -> ([u8; 32], Vec<T::AccountId>) {
+    let key = crate::audit_key(TASK, worker, EPOCH, 0);
+    bond_bench_verifiers::<T>(m);
+    let members: Vec<T::AccountId> = (0..m).map(|i| account("verifier", i, 0)).collect();
+    for who in &members {
+        AuditVoteCommits::<T>::insert(key, who, [9u8; 32]);
+    }
+    AuditCommittees::<T>::insert(
+        key,
+        BoundedVec::try_from(members.clone()).expect("committee bound"),
+    );
+    AuditVoteCommitDeadlines::<T>::insert(key, BlockNumberFor::<T>::from(500u32));
+    AuditVoteDeadlines::<T>::insert(key, BlockNumberFor::<T>::from(900u32));
+    AuditBeacons::<T>::insert(key, (BENCH_ENTROPY, 0u32));
+    AuditPolicySnapshots::<T>::insert(key, 0u32);
+    (key, members)
 }
 
 #[benchmarks]
@@ -371,6 +391,147 @@ mod benchmarks {
         let key = crate::audit_key(TASK, &who, EPOCH, 0);
         let members = AuditCommittees::<T>::get(key).expect("committee drawn");
         assert_eq!(members.len() as u32, T::MaxAuditCommittee::get().min(v));
+    }
+
+    /// `close_audit_vote` settling a verdict: `m` members, all committed and
+    /// revealed PASS, the worker's reveal digest present.
+    #[benchmark]
+    fn close_audit_vote_settled(m: Linear<1, 32>) {
+        let m = m.min(T::MaxAuditVotes::get());
+        frame_system::Pallet::<T>::set_block_number(1_000u32.into());
+        insert_bench_task::<T>();
+        let worker: T::AccountId = account("worker", 0, 0);
+        let (key, members) = open_audit_vote::<T>(&worker, m);
+        let reveals: Vec<_> = members
+            .into_iter()
+            .map(|who| (who, true, 9_000u16))
+            .collect();
+        AuditVoteReveals::<T>::insert(key, BoundedVec::try_from(reveals).expect("reveal bound"));
+        AuditRevealDigests::<T>::insert(key, [4u8; 32]);
+        let caller: T::AccountId = whitelisted_caller();
+
+        #[extrinsic_call]
+        close_audit_vote(RawOrigin::Signed(caller), TASK, worker, EPOCH, 0);
+
+        assert!(SettledAuditVotes::<T>::contains_key(key));
+    }
+
+    /// `close_audit_vote` worst case: `m` members committed and none
+    /// revealed, the worker never committed its reveal digest. Every member
+    /// and the worker are slashed, the collateral is forfeited, the pending
+    /// audit is removed from a full per-task queue and `l` verifier
+    /// liabilities are released.
+    #[benchmark]
+    fn close_audit_vote_inconclusive(m: Linear<1, 32>, l: Linear<0, 128>) {
+        use frame_support::traits::NamedReservableCurrency;
+        let m = m.min(T::MaxAuditVotes::get());
+        frame_system::Pallet::<T>::set_block_number(1_000u32.into());
+        insert_bench_task::<T>();
+        let worker: T::AccountId = account("worker", 0, 0);
+        fund::<T>(&worker);
+        Pallet::<T>::lock_commitment_collateral(TASK, &worker, EPOCH, 0).expect("collateral");
+        let bond: flchain_task_registry::BalanceOf<T> = 1_000_000u32.into();
+        <T as flchain_task_registry::Config>::Currency::reserve_named(
+            &flchain_task_registry::WORKER_RESERVE_ID,
+            &worker,
+            bond,
+        )
+        .expect("worker bond");
+        let (key, _) = open_audit_vote::<T>(&worker, m);
+        let cap = T::MaxVerifiedCommitmentsPerTask::get().saturating_sub(1);
+        let mut entries: Vec<_> = (0..cap)
+            .map(|i| AuditRequestOf::<T> {
+                worker: account("audited", i, 0),
+                task_id: TASK,
+                epoch: EPOCH,
+                shard_index: 0,
+                audit_score_parts: 0,
+                requested_at: 1_000,
+            })
+            .collect();
+        entries.push(AuditRequestOf::<T> {
+            worker: worker.clone(),
+            task_id: TASK,
+            epoch: EPOCH,
+            shard_index: 0,
+            audit_score_parts: 0,
+            requested_at: 1_000,
+        });
+        PendingAudits::<T>::insert(TASK, BoundedVec::try_from(entries).expect("fit"));
+        let liable: Vec<T::AccountId> = (0..l).map(|i| account("liable", i, 0)).collect();
+        for who in &liable {
+            OpenVerifierLiabilities::<T>::insert(who, 1u32);
+        }
+        AuditLiableVerifiers::<T>::insert(key, BoundedVec::try_from(liable).expect("bound"));
+        let caller: T::AccountId = whitelisted_caller();
+
+        #[extrinsic_call]
+        close_audit_vote(RawOrigin::Signed(caller), TASK, worker.clone(), EPOCH, 0);
+
+        assert!(!CommitmentCollaterals::<T>::contains_key(key));
+        assert_eq!(MissedAuditReveals::<T>::get(&worker), 1);
+    }
+
+    /// `commit_audit_vote` by the last of a full committee (`MaxAuditVotes`
+    /// members), so the membership scan is at its bound.
+    #[benchmark]
+    fn commit_audit_vote() {
+        let m = T::MaxAuditVotes::get();
+        frame_system::Pallet::<T>::set_block_number(100u32.into());
+        insert_bench_task::<T>();
+        let worker: T::AccountId = account("worker", 0, 0);
+        let (key, members) = open_audit_vote::<T>(&worker, m);
+        let voter = members.last().expect("non-empty").clone();
+        AuditVoteCommits::<T>::remove(key, &voter);
+
+        #[extrinsic_call]
+        _(
+            RawOrigin::Signed(voter.clone()),
+            TASK,
+            worker,
+            EPOCH,
+            0,
+            [7u8; 32],
+        );
+
+        assert!(AuditVoteCommits::<T>::contains_key(key, &voter));
+    }
+
+    /// `reveal_audit_vote` by the last of a full committee after every other
+    /// member revealed, so the duplicate scan is at its bound.
+    #[benchmark]
+    fn reveal_audit_vote() {
+        let m = T::MaxAuditVotes::get();
+        frame_system::Pallet::<T>::set_block_number(600u32.into());
+        insert_bench_task::<T>();
+        let worker: T::AccountId = account("worker", 0, 0);
+        let (key, members) = open_audit_vote::<T>(&worker, m);
+        let voter = members.last().expect("non-empty").clone();
+        let evidence = Some([6u8; 32]);
+        let nonce = [5u8; 32];
+        let commitment =
+            crate::audit_vote_commitment(&voter, &key, 0, true, 9_000, &evidence, &nonce);
+        AuditVoteCommits::<T>::insert(key, &voter, commitment);
+        let others: Vec<_> = members[..members.len() - 1]
+            .iter()
+            .map(|who| (who.clone(), true, 9_000u16))
+            .collect();
+        AuditVoteReveals::<T>::insert(key, BoundedVec::try_from(others).expect("bound"));
+
+        #[extrinsic_call]
+        _(
+            RawOrigin::Signed(voter),
+            TASK,
+            worker,
+            EPOCH,
+            0,
+            true,
+            9_000,
+            evidence,
+            nonce,
+        );
+
+        assert_eq!(AuditVoteReveals::<T>::get(key).len() as u32, m);
     }
 
     impl_benchmark_test_suite!(Pallet, crate::tests::new_test_ext(), crate::tests::Test);

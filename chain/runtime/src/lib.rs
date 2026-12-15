@@ -2566,6 +2566,54 @@ mod weight_budget_tests {
     }
 
     #[test]
+    fn closing_an_audit_refunds_to_the_committee_it_had() {
+        let votes = <Runtime as pallet_fl_pow::Config>::MaxAuditVotes::get();
+        let committee = <Runtime as pallet_fl_pow::Config>::MaxAuditCommittee::get();
+        let declared = FlPowW::close_audit(votes);
+        let settled = FlPowW::close_audit_settled(committee, committee);
+        let inconclusive = FlPowW::close_audit_inconclusive(committee, committee, committee);
+        // The declared weight is the worst case and still fits an extrinsic.
+        assert!(declared.all_lte(max_extrinsic()));
+        assert!(settled.all_lte(declared) && inconclusive.all_lte(declared));
+        // A normal seven-member close is refunded to a small fraction of it.
+        assert!(
+            settled.ref_time().saturating_mul(5) < declared.ref_time(),
+            "settled close {} ms vs declared {} ms",
+            ms(settled),
+            ms(declared)
+        );
+        // A whole settled audit: the reveal of the audited commitment, one
+        // commit and one reveal per member, and the refunded close, each with
+        // the per-extrinsic base. This is the audit-vote traffic the round
+        // estimate in ADR 0092 counts.
+        let base = <<Runtime as frame_system::Config>::BlockWeights as Get<
+            frame_system::limits::BlockWeights,
+        >>::get()
+        .get(DispatchClass::Normal)
+        .base_extrinsic;
+        let per_member = FlPowW::commit_audit_vote()
+            .saturating_add(FlPowW::reveal_audit_vote())
+            .saturating_add(base.saturating_mul(2));
+        let audit = FlPowW::commit_audit_reveal()
+            .saturating_add(base)
+            .saturating_add(per_member.saturating_mul(u64::from(committee)))
+            .saturating_add(settled)
+            .saturating_add(base);
+        assert!(
+            audit.ref_time() < 15_000_000_000,
+            "settled audit {} ms",
+            ms(audit)
+        );
+        std::println!(
+            "close_audit declared {} ms, settled({committee}) {} ms, inconclusive({committee}) {} ms, whole settled audit {} us",
+            ms(declared),
+            ms(settled),
+            ms(inconclusive),
+            audit.ref_time() / 1_000_000
+        );
+    }
+
+    #[test]
     fn participant_bound_matches_the_aggregation_weights() {
         assert!(
             u64::from(

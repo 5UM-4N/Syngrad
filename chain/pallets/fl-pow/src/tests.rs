@@ -3289,13 +3289,16 @@ fn a_base_quorum_is_provisional_until_call_15_finalizes_it() {
         }
 
         System::set_block_number(21);
-        assert_ok!(FlPow::close_audit_vote(
-            RuntimeOrigin::signed(999),
-            0,
-            WORKER,
-            1,
-            0
-        ));
+        let post = FlPow::close_audit_vote(RuntimeOrigin::signed(999), 0, WORKER, 1, 0)
+            .expect("close settles the verdict");
+        // Spec 55 (ADR 0092): a settled close refunds to its actual size.
+        assert_eq!(
+            post.actual_weight,
+            Some(<() as crate::weights::WeightInfo>::close_audit_settled(
+                committee.len() as u32,
+                2
+            ))
+        );
         assert_eq!(FlPow::pending_audits(0).len(), 1);
         assert_eq!(FlPow::unresolved_audits_by_epoch_worker(1, WORKER), 1);
         assert!(FlPow::audit_results(0).is_empty());

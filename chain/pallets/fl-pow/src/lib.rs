@@ -2742,7 +2742,7 @@ pub mod pallet {
             worker: T::AccountId,
             epoch: u32,
             shard_index: u16,
-        ) -> DispatchResult {
+        ) -> DispatchResultWithPostInfo {
             ensure_signed(origin)?;
             let key = super::audit_key(task_id, &worker, epoch, shard_index);
             let deadline = AuditVoteDeadlines::<T>::get(key).ok_or(Error::<T>::AuditNotFound)?;
@@ -2755,9 +2755,14 @@ pub mod pallet {
             let committee = AuditCommittees::<T>::get(key)
                 .filter(|members| !members.is_empty())
                 .ok_or(Error::<T>::AuditNotFound)?;
+            // Spec 55 (ADR 0092): the declared weight covers the worst case
+            // (`MaxAuditVotes` members, every committed member slashed, a
+            // full liability set released). Refund to what this close did.
+            let mut committed = 0u32;
             // Slash commit-but-never-reveal.
             for (voter, commitment) in AuditVoteCommits::<T>::iter_prefix(key) {
                 let _ = commitment;
+                committed = committed.saturating_add(1);
                 if !reveals.iter().any(|(revealed, _, _)| revealed == &voter) {
                     flchain_task_registry::Pallet::<T>::slash_verifier_bond(
                         &voter,
@@ -2853,9 +2858,14 @@ pub mod pallet {
                         passed: final_passed,
                         audit_score_bps,
                     });
-                    Ok(())
+                    Ok(Some(<T as Config>::WeightInfo::close_audit_settled(
+                        committee.len() as u32,
+                        committed,
+                    ))
+                    .into())
                 }
                 None => {
+                    let liable = AuditLiableVerifiers::<T>::decode_len(key).unwrap_or(0) as u32;
                     // No challengeable verdict exists. Determinate verdicts
                     // retain these two bindings until prune/adjudication so a
                     // second committee can re-execute the exact same steps
@@ -2904,7 +2914,12 @@ pub mod pallet {
                         shard_index,
                         revealed,
                     });
-                    Ok(())
+                    Ok(Some(<T as Config>::WeightInfo::close_audit_inconclusive(
+                        committee.len() as u32,
+                        committed,
+                        liable,
+                    ))
+                    .into())
                 }
             }
         }

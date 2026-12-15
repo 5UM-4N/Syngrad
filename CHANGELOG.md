@@ -23,6 +23,10 @@ Version tags use the `vX.Y.Z` format.
   draw. New selections fail with `AuditQueueCongested` (appended error)
   while the oldest is over 50 blocks overdue. Storage migration v0 to v1
   moves legacy buckets.
+- Benchmark the audit vote. `commit_audit_vote` and `reveal_audit_vote` take
+  measured weights; `close_audit_vote` declares its worst case (about 44 ms)
+  and refunds to the committee and liabilities it actually closed (about
+  3 ms settled, about 10 ms inconclusive for 7 members).
 - Lower rewards `MaxRewardRecipients` from 32 to 16: with storage priced a
   32-recipient settlement batch declared about 937 ms, over the per-extrinsic
   limit. The Python settlement driver defaults to 16. A runtime test checks

@@ -82,8 +82,19 @@ keep a block from being filled cheaply:
 * Resolving one entry costs about 1.6 ms (not selected) or 13.5 ms (committee
   draw over the 64-verifier bound). At the 25 % audit rate the expected cost
   is about 4.6 ms per commitment, so submission and resolution together use
-  about 9.3 ms of a 1 s block per commitment. Sustained, a block carries about
-  100 commitments end to end.
+  about 9.3 ms of a 1 s block per commitment.
+* Each audit then runs a commit-reveal vote: one `commit_audit_reveal`, a
+  commit and a reveal per committee member, and one `close_audit_vote`. With
+  storage priced, `close_audit_vote` must declare its worst case (32 members,
+  128 open liabilities, about 44 ms), so it now refunds to what the close did:
+  about 3 ms for a settled 7-member vote, about 10 ms when the vote is
+  inconclusive and every member is slashed. A settled audit uses about 11 ms
+  of declared weight in total (about 2.7 ms per commitment at the 25 % rate),
+  instead of about 40 ms without the refund.
+* Sustained, submission, resolution and the audit vote together use about
+  12 ms per commitment, so a block carries about 83 commitments end to end
+  and a 24,975-commitment round takes about 300 blocks (about 15 min),
+  against about 19.5 min under the old cap.
 * Calls that were under-charged (`crank_round`, `close_commits`,
   `finalize_seed`) now cost more.
 
@@ -99,8 +110,8 @@ keep a block from being filled cheaply:
 
 ## Not covered
 
-Calls without a benchmark (attestation, settlement, pruning, challenges, loss
-reports and most audit-vote calls) keep their hand-tuned compute but now pay
+Calls without a benchmark (attestation, settlement, pruning, challenges and
+loss reports) keep their hand-tuned compute but now pay
 for their declared storage access. Several calls in the rewards and compute-*
 pallets use hard-coded weights that do not count storage; pricing them is
 separate work.

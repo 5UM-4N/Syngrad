@@ -28,7 +28,9 @@ pluggable and benchmark-ready.
   `audit_queue_resolve_unselected`, `audit_queue_resolve_committee`) and the
   aggregation round (`crank_round`, `close_commits`, `finalize_seed`,
   `submit_openings`, `close_openings`, `propose_aggregate`, with real depth-28
-  Merkle openings). Their `SubstrateWeight` uses the measured compute times
+  Merkle openings), plus the audit vote (`commit_audit_vote`,
+  `reveal_audit_vote`, and both outcomes of `close_audit_vote`, which
+  declares its worst case and refunds to the committee it had). Their `SubstrateWeight` uses the measured compute times
   three (`COMPUTE_MARGIN`) and the measured read/write counts. Storage is
   priced at RocksDB reference costs (`DbWeight = RocksDbWeight`).
 - The sr25519 VRF check in `submit_commitment` cannot run inside a benchmark
@@ -57,6 +59,10 @@ pluggable and benchmark-ready.
 | `crank_round(n)` | 95.7 us + 0.08 us x n | 10 | 10 |
 | `close_commits` | 33.3 us | 3 | 1 |
 | `finalize_seed` | 32.0 us | 4 | 1 |
+| `commit_audit_vote` | 55.3 us | 4 | 1 |
+| `reveal_audit_vote` | 75.8 us | 6 | 1 |
+| `close_audit_vote_settled(m)` | 75.3 us + 7.9 us x m | 5 + m | 7 + m |
+| `close_audit_vote_inconclusive(m, l)` | 251 us + 52.7 us x m + 6.6 us x l | 27 + 4m + l | 23 + 4m + l |
 
 `p` is the number of earlier submitters in the round, `n` the participants,
 `v` the verifier pool. Runs on the same VM varied by up to ~30 %; the weights

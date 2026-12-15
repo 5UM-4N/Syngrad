@@ -37,6 +37,16 @@ const US: u64 = 1_000_000;
 ///   0.60 us of trie-size noise per queued selection (charged at 64).
 ///
 /// Before spec 55 this was a flat 20 ms over-estimate.
+/// `close_audit_vote`, measured (spec 55): settled 75.3 + 7.86·m µs;
+/// inconclusive 251.4 + 52.7·m + 6.55·l µs (m members slashed, l
+/// liabilities released). x3 margin, rounded up.
+const CLOSE_SETTLED_BASE_REF_TIME: u64 = COMPUTE_MARGIN * 76 * US;
+const CLOSE_SETTLED_PER_MEMBER_REF_TIME: u64 = COMPUTE_MARGIN * 8 * US;
+const CLOSE_INCONCLUSIVE_BASE_REF_TIME: u64 = COMPUTE_MARGIN * 252 * US;
+const CLOSE_INCONCLUSIVE_PER_MEMBER_REF_TIME: u64 = COMPUTE_MARGIN * 53 * US;
+const CLOSE_PER_LIABILITY_REF_TIME: u64 = COMPUTE_MARGIN * 7 * US;
+const COMMIT_AUDIT_VOTE_REF_TIME: u64 = COMPUTE_MARGIN * 56 * US;
+const REVEAL_AUDIT_VOTE_REF_TIME: u64 = COMPUTE_MARGIN * 76 * US;
 const SUBMIT_VERIFY_REF_TIME: u64 = COMPUTE_MARGIN * (2 * 350 * US + (116 + 44 + 39) * US);
 
 /// PoV/proof-size allowance (bytes) for a commitment submission: the bounded
@@ -107,6 +117,13 @@ pub trait WeightInfo {
     /// is the expensive path (selected, or meets an earlier-requested audit):
     /// schedule the audit, pin its beacon and draw a verifier committee.
     fn resolve_audit_selection(draws_committee: bool) -> Weight;
+    /// Spec 55: actual weight of a `close_audit_vote` that settled a verdict,
+    /// for a committee of `members` of whom `committed` committed a vote.
+    fn close_audit_settled(members: u32, committed: u32) -> Weight;
+    /// Spec 55: actual weight of a `close_audit_vote` that closed
+    /// inconclusive: up to `committed` non-revealers slashed, the worker's
+    /// missed reveal priced, `liable` verifier liabilities released.
+    fn close_audit_inconclusive(members: u32, committed: u32, liable: u32) -> Weight;
 }
 
 /// `DbWeight`-derived conservative weights.
@@ -158,18 +175,20 @@ impl<T: crate::Config> WeightInfo for SubstrateWeight<T> {
 
     fn commit_audit_vote() -> Weight {
         // Policy, snapshotted committee, duplicate key and commit deadline;
-        // then one commitment write.
+        // then one commitment write. Measured 55.3 µs, proof 4538 B
+        // (spec 55, committee of MaxAuditVotes).
         T::DbWeight::get()
             .reads_writes(4, 1)
-            .saturating_add(Weight::from_parts(30_000_000, 4 * 1024))
+            .saturating_add(Weight::from_parts(COMMIT_AUDIT_VOTE_REF_TIME, 4538))
     }
 
     fn reveal_audit_vote() -> Weight {
         // Non-empty committee, commit + reveal deadlines, policy, commitment
-        // and reveal vector.
+        // and reveal vector. Measured 75.8 µs, proof 4634 B with the
+        // committee one reveal short of full.
         T::DbWeight::get()
             .reads_writes(6, 1)
-            .saturating_add(Weight::from_parts(40_000_000, 4 * 1024))
+            .saturating_add(Weight::from_parts(REVEAL_AUDIT_VOTE_REF_TIME, 4634))
     }
 
     fn open_audit_challenge(verifiers: u32, open_challenges: u32) -> Weight {
@@ -194,31 +213,14 @@ impl<T: crate::Config> WeightInfo for SubstrateWeight<T> {
     }
 
     fn close_audit(votes: u32) -> Weight {
-        let n = votes as u64;
-        // Worst case slashes every committed non-revealer, then retains the
-        // provisional verdict, score and complete committee. spec 47 adds
-        // the attributable-miss path on top: `MissedAuditReveals`, the
-        // reliability `WorkerCapabilities` update and the worker-bond
-        // reserve read/slash — three extra reads and four extra writes.
-        T::DbWeight::get()
-            .reads_writes(
-                30u64.saturating_add(n.saturating_mul(4)),
-                36u64.saturating_add(n.saturating_mul(3)),
-            )
-            .saturating_add(Weight::from_parts(
-                100_000_000u64.saturating_add(n.saturating_mul(5_000_000)),
-                32u64
-                    .saturating_mul(1024)
-                    .saturating_add(n.saturating_mul(256)),
-            ))
-            // Spec 50: reserve eligibility and bounded verifier liability accounting.
-            .saturating_add(
-                T::DbWeight::get()
-                    .reads_writes(131, 131)
-                    .saturating_add(Weight::from_parts(50_000_000, 128 * 4096)),
-            )
-            // Spec 52: settle one commitment collateral record and reserve.
-            .saturating_add(T::DbWeight::get().reads_writes(3, 3))
+        // Declared worst case: every member committed and is slashed, and
+        // the largest liability set (128) is released. The call refunds to
+        // `close_audit_settled` / `close_audit_inconclusive`.
+        close_settled_weight::<T>(votes, votes).max(close_inconclusive_weight::<T>(
+            votes,
+            votes,
+            MAX_AUDIT_LIABLE,
+        ))
     }
 
     fn close_audit_challenge(votes: u32, open_challenges: u32) -> Weight {
@@ -390,6 +392,55 @@ impl<T: crate::Config> WeightInfo for SubstrateWeight<T> {
                 .saturating_add(Weight::from_parts(RESOLVE_UNSELECTED_REF_TIME, 4 * 1024))
         }
     }
+
+    fn close_audit_settled(members: u32, committed: u32) -> Weight {
+        close_settled_weight::<T>(members, committed)
+    }
+
+    fn close_audit_inconclusive(members: u32, committed: u32, liable: u32) -> Weight {
+        close_inconclusive_weight::<T>(members, committed, liable)
+    }
+}
+
+/// Bound of `AuditLiableVerifiers` (spec 50).
+const MAX_AUDIT_LIABLE: u32 = 128;
+
+/// Commitment-observer allowance: the benchmarks run the rewards observer
+/// on empty state, where it returns early, so its bounded record updates
+/// (contribution, inconclusive and slash flags) are charged by hand.
+const CLOSE_OBSERVER_READS: u64 = 8;
+const CLOSE_OBSERVER_WRITES: u64 = 6;
+
+fn close_settled_weight<T: crate::Config>(members: u32, committed: u32) -> Weight {
+    let m = u64::from(members.max(committed));
+    T::DbWeight::get()
+        .reads_writes(5 + m + CLOSE_OBSERVER_READS, 7 + m + CLOSE_OBSERVER_WRITES)
+        .saturating_add(Weight::from_parts(
+            CLOSE_SETTLED_BASE_REF_TIME.saturating_add(m * CLOSE_SETTLED_PER_MEMBER_REF_TIME),
+            4_634 + m * 2_603,
+        ))
+}
+
+fn close_inconclusive_weight<T: crate::Config>(
+    members: u32,
+    committed: u32,
+    liable: u32,
+) -> Weight {
+    // Measured with every member committed and slashed; members that never
+    // committed cost no more than slashed ones.
+    let m = u64::from(members.max(committed));
+    let l = u64::from(liable);
+    T::DbWeight::get()
+        .reads_writes(
+            27 + 4 * m + l + CLOSE_OBSERVER_READS,
+            23 + 4 * m + l + CLOSE_OBSERVER_WRITES,
+        )
+        .saturating_add(Weight::from_parts(
+            CLOSE_INCONCLUSIVE_BASE_REF_TIME
+                .saturating_add(m * CLOSE_INCONCLUSIVE_PER_MEMBER_REF_TIME)
+                .saturating_add(l * CLOSE_PER_LIABILITY_REF_TIME),
+            8_149 + m * 2_716 + l * 2_527,
+        ))
 }
 
 /// Unit weights for mocks/tests (fixed, non-zero).
@@ -430,6 +481,12 @@ impl WeightInfo for () {
             50_000_000u64.saturating_add((votes as u64).saturating_mul(5_000_000)),
             (votes as u64).saturating_mul(256),
         )
+    }
+    fn close_audit_settled(_members: u32, _committed: u32) -> Weight {
+        Weight::from_parts(100_000_000, 32 * 1024)
+    }
+    fn close_audit_inconclusive(_members: u32, _committed: u32, _liable: u32) -> Weight {
+        Weight::from_parts(150_000_000, 32 * 1024)
     }
     fn close_audit_challenge(votes: u32, open_challenges: u32) -> Weight {
         Weight::from_parts(
