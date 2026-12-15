@@ -1867,10 +1867,10 @@ fn spec40_submit_commitment_weight_fits_many_times_per_block() {
     // The normal-class budget is 75% of the 1 s default block ref_time.
     let normal_budget = 750_000_000_000u64;
     let per_submit = <() as WeightInfo>::submit_commitment().ref_time();
-    // Spec 55 (ADR 0092): the charge is the measured cost (two VRF checks
-    // at ~0.35 ms each plus ~0.2 ms of storage work) times a 3x margin,
-    // not the old flat 20 ms.
-    let measured = 2 * 350_000_000 + 199_000_000;
+    // Spec 55 (ADR 0092): the charge is the measured cost (one VRF check
+    // at ~0.35 ms plus ~0.35 ms of storage-side work with the reward
+    // observer on its live path) times a 3x margin, not the old flat 20 ms.
+    let measured = 350_000_000 + 350_000_000;
     assert!(
         per_submit >= crate::weights::COMPUTE_MARGIN * measured,
         "must still over-charge the measured work by the safety margin"

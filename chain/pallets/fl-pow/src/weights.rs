@@ -29,12 +29,14 @@ const US: u64 = 1_000_000;
 /// `ref_time` (ps; 1 s = 1e12) for the non-storage work of one
 /// `submit_commitment`, with the margin applied:
 ///
-/// * two sr25519 VRF verifications, measured at ~0.35 ms each with the
-///   runtime's schnorrkel code (the wasm runtime cannot build a proof, so this
-///   part is measured off-chain);
-/// * the storage-side steps measured in wasm by `submit_commitment_storage`:
-///   116 us + 0.68 us per commitment already in the task (at most 64) +
-///   0.60 us of trie-size noise per queued selection (charged at 64).
+/// * one sr25519 VRF verification (`verify_vrf_proof`), measured at ~0.35 ms
+///   with the runtime's schnorrkel code (the wasm runtime cannot build a
+///   proof, so this part is measured off-chain);
+/// * the storage-side steps measured in wasm by `submit_commitment_storage`
+///   with the reward escrow funded and the DP budget charged: 107-155 us +
+///   0.8-1.6 us per commitment already in the task (at most 64) + 0.9-1.4 us
+///   of trie-size noise per queued selection (charged at 64), about 350 us at
+///   the bounds over two runs.
 ///
 /// Before spec 55 this was a flat 20 ms over-estimate.
 /// `close_audit_vote`, measured (spec 55): settled 75.3 + 7.86·m µs;
@@ -50,11 +52,12 @@ const CLOSE_INCONCLUSIVE_PER_MEMBER_REF_TIME: u64 = COMPUTE_MARGIN * 53 * US;
 const CLOSE_PER_LIABILITY_REF_TIME: u64 = COMPUTE_MARGIN * 7 * US;
 const COMMIT_AUDIT_VOTE_REF_TIME: u64 = COMPUTE_MARGIN * 56 * US;
 const REVEAL_AUDIT_VOTE_REF_TIME: u64 = COMPUTE_MARGIN * 76 * US;
-const SUBMIT_VERIFY_REF_TIME: u64 = COMPUTE_MARGIN * (2 * 350 * US + (116 + 44 + 39) * US);
+const SUBMIT_VERIFY_REF_TIME: u64 = COMPUTE_MARGIN * (350 * US + 350 * US);
 
 /// PoV/proof-size allowance (bytes) for a commitment submission: the bounded
-/// commitment payload plus the storage proof it reads/writes.
-const SUBMIT_PROOF_SIZE: u64 = 16 * 1024;
+/// commitment payload plus the storage proof it reads/writes (measured
+/// estimate 32,611 B with the reward observer on its live path).
+const SUBMIT_PROOF_SIZE: u64 = 32 * 1024;
 
 /// Spec 55 audit queue, measured in wasm (ADR 0092), margin applied.
 /// Pin the height's entropy: 17.9 us, 5 reads, 1 write.
@@ -150,14 +153,16 @@ impl<T: crate::Config> WeightInfo for SubstrateWeight<T> {
     }
 
     fn submit_commitment() -> Weight {
-        // Measured: 24 reads and 12 writes on the storage side (task,
-        // assignments, capabilities, bonds, DP budget, dataset commitment,
-        // transcript/payload flags, difficulty, worker record, parent hash,
-        // collateral reserve, queue length, counters, verified commitments,
-        // V2 shard index, dedup key, epoch range and the commitment
-        // observer). One extra write is declared as headroom.
+        // Measured: 41 reads and 31 writes on the storage side (task,
+        // assignments, capabilities, bonds, DP budget and its spend, dataset
+        // commitment, transcript/payload flags, difficulty, worker record,
+        // parent hash, collateral reserve, queue length, counters, verified
+        // commitments, V2 shard index, dedup key, epoch range, and the reward
+        // observer: the escrow draw from the task creator's reserve and the
+        // per-worker contribution records). One extra write is declared as
+        // headroom.
         T::DbWeight::get()
-            .reads_writes(24, 13)
+            .reads_writes(41, 32)
             .saturating_add(Weight::from_parts(
                 SUBMIT_VERIFY_REF_TIME,
                 SUBMIT_PROOF_SIZE,

@@ -76,13 +76,15 @@ The task must be in the `Assigned` state. Commitments per epoch are therefore
 bounded by assignments, not by fees. Within that bound the new weights still
 keep a block from being filled cheaply:
 
-* `submit_commitment` now declares about 4.6 ms (2.7 ms compute with margin
-  + 24 reads + 13 writes), down from 20 ms of unpriced compute. A block holds
-  about 159 commitments by weight, against the former hard cap of 64.
+* `submit_commitment` now declares about 6.3 ms (2.1 ms compute with margin
+  + 41 reads + 32 writes), down from 20 ms of unpriced compute. Most of the
+  storage cost is the reward observer: drawing the reward from the task
+  creator's reserve and recording the worker's contribution. A block holds
+  about 116 commitments by weight, against the former hard cap of 64.
 * Resolving one entry costs about 1.6 ms (not selected) or 13.5 ms (committee
   draw over the 64-verifier bound). At the 25 % audit rate the expected cost
   is about 4.6 ms per commitment, so submission and resolution together use
-  about 9.3 ms of a 1 s block per commitment.
+  about 10.9 ms of a 1 s block per commitment.
 * Each audit then runs a commit-reveal vote: one `commit_audit_reveal`, a
   commit and a reveal per committee member, and one `close_audit_vote`. With
   storage priced, `close_audit_vote` must declare its worst case (32 members,
@@ -93,8 +95,8 @@ keep a block from being filled cheaply:
   of declared weight in total (about 2.7 ms per commitment at the 25 % rate),
   instead of about 40 ms without the refund.
 * Sustained, submission, resolution and the audit vote together use about
-  12 ms per commitment, so a block carries about 83 commitments end to end
-  and a 24,975-commitment round takes about 300 blocks (about 15 min),
+  13.6 ms per commitment, so a block carries about 73 commitments end to end
+  and a 24,975-commitment round takes about 340 blocks (about 17 min),
   against about 19.5 min under the old cap.
 * Calls that were under-charged (`crank_round`, `close_commits`,
   `finalize_seed`) now cost more.
