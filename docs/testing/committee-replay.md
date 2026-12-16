@@ -45,7 +45,11 @@ funding is restricted to fresh development genesis. No committee member
 can authorize release with a provisional judgment. Inspect the workflow
 logs for the finalized trigger, the pending interval, deadlines and the
 final checkpoint or abort. Retain the source revision and final block
-hashes with the report. Private journals, envelopes and training records
+hashes with the report. After a reveal, a poll with no pending journal
+entry cannot establish that a voter missed the commit phase. A closed or
+duplicate reveal response cannot establish that the signed bytes landed.
+Use the finalized vote list to confirm each voter and verdict.
+Private journals, envelopes and training records
 must stay out of uploaded logs.
 
 At a three-second block target, 200 voting blocks followed by 600

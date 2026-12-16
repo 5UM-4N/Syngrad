@@ -23,7 +23,8 @@ Version tags use the `vX.Y.Z` format.
 - Match signed audit mailbox labels to the runtime's SS58 prefix.
   Wait for a finalized audit beacon before signing an opening, including
   on development chains. Give an observed finalized replay hold a separate
-  bounded wait. Exercise seven-voter replay on a strict dev node.
+  bounded wait. Exercise seven-voter replay on a strict dev node and
+  distinguish missing local vote state from a confirmed abstention.
   See [committee replay](docs/testing/committee-replay.md).
 
 ### Runtime spec 57 / FL 14: worker-signed commitment batches (ADR 0094)

@@ -881,18 +881,10 @@ class AuditCommitteeVoter:
                     events.append(self._reveal(key_hex, pending))
                 continue
 
-            if now >= window.reveal_deadline:
-                continue
             if now >= window.commit_deadline:
-                events.append(
-                    {
-                        "event": "audit_vote_abstained",
-                        "audit_key": key_hex,
-                        "challenge": is_challenge,
-                        "worker": worker,
-                        "reason": "commit_phase_missed",
-                    }
-                )
+                # Nothing locally pending can also mean that this voter
+                # already revealed and retired its journal. No new commit
+                # is possible. Never infer an abstention from absent state.
                 continue
 
             reveal = self._peek_reveal(worker, task_id, epoch, shard_index)
@@ -1151,13 +1143,21 @@ class AuditCommitteeVoter:
                     "challenge": vote.challenge,
                     "reason": "on_chain_commit_missing",
                 }
-            # Deterministic rejections mean the vote is already recorded or
-            # the window is gone; either way retrying every pass is pointless.
+            # These deterministic rejections end the retry loop. None of
+            # them certifies inclusion of this particular reveal.
             if not any(
                 marker in message
                 for marker in ("duplicateauditvote", "auditvoteclosed", "auditnotfound")
             ):
                 raise
+            self._pending.pop(key_hex, None)
+            self._save_state()
+            return {
+                "event": "audit_vote_dropped",
+                "reason": "reveal_unconfirmed",
+                "audit_key": key_hex,
+                "challenge": vote.challenge,
+            }
         self._pending.pop(key_hex, None)
         self._save_state()
         return {

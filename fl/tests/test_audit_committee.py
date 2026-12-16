@@ -436,6 +436,33 @@ def test_voter_never_reveals_while_commit_phase_is_open():
     chain.block = 50
     assert voter.run_once(0)[0]["event"] == "audit_vote_revealed"
     assert len(chain.reveals) == 1
+    # PendingAudits remains visible until close. Re-polls must not
+    # relabel a successful reveal as an abstention.
+    assert voter.run_once(0) == []
+    assert len(chain.reveals) == 1
+
+
+@pytest.mark.parametrize(
+    "rejection", ["DuplicateAuditVote", "AuditVoteClosed", "AuditNotFound"]
+)
+def test_rejected_reveal_is_not_reported_as_included(rejection):
+    class Rejected(_FakeChain):
+        def reveal_audit_vote(self, *args):
+            raise RuntimeError(rejection)
+
+    chain = Rejected(committee=[ME.hex()], commit_deadline=50, deadline=100, block=1)
+    voter = AuditCommitteeVoter(
+        chain,
+        account_pubkey=ME,
+        reveal_store=_Store(present=True),
+        auditor=_Auditor(passed=True),
+    )
+    assert voter.run_once(0)[0]["event"] == "audit_vote_committed"
+    chain.block = 50
+    (event,) = voter.run_once(0)
+    assert event["event"] == "audit_vote_dropped"
+    assert event["reason"] == "reveal_unconfirmed"
+    assert voter.run_once(0) == []
 
 
 def test_voter_abstains_when_spec33_commit_deadline_rpc_is_missing():
