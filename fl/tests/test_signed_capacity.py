@@ -331,3 +331,39 @@ def test_only_public_evidence_survives_a_successful_cli_run(monkeypatch, tmp_pat
     assert {f.name for f in target.iterdir()} == {"enroll.json", "evidence.json"}
     with pytest.raises(FileExistsError):
         cap.main()
+
+
+def test_provenance_observes_runtime_threads_without_changing_them(
+    tmp_path, monkeypatch
+):
+    torch = pytest.importorskip("torch")
+    binary = tmp_path / "node"
+    binary.write_bytes(b"test-only")
+    chain = Mock()
+    chain.rpc_request.return_value = {"result": {"specVersion": 58}}
+    base = Mock(_substrate=chain)
+    base._batch_context.return_value = (14, bytes(32))
+    fp = b"p" * 32
+    monkeypatch.setattr(cap, "finalized", lambda _: "0xfinal")
+    monkeypatch.setattr(cap, "check_gates", lambda *args: None)
+    monkeypatch.setattr(cap, "fingerprint", lambda model: fp)
+    monkeypatch.setattr(
+        cap, "storage", Mock(side_effect=[0, {"model_runtime_fingerprint": fp}])
+    )
+    state = (
+        torch.get_num_threads(),
+        torch.get_num_interop_threads(),
+        torch.get_default_dtype(),
+    )
+    report = cap.provenance(binary, base)
+    assert report["profile"] == fp.hex()
+    assert (
+        report["torch_threads"],
+        report["torch_interop_threads"],
+        report["torch_default_dtype"],
+    ) == (*state[:2], str(state[2]))
+    assert state == (
+        torch.get_num_threads(),
+        torch.get_num_interop_threads(),
+        torch.get_default_dtype(),
+    )

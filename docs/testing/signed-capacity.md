@@ -42,6 +42,15 @@ compatible declarations. A fresh checkout pins these inputs to LF. Check
 actual client fingerprints before starting. Changing a checkout does not
 rewrite the audit policy in an existing database.
 
+Group reports by the full `environment.profile`. Identical source hashes,
+Python, Torch and intra-op settings can still yield different fingerprints.
+The report records `torch_threads`, `torch_interop_threads` and
+`torch_default_dtype` from the process. For example, setting
+`OMP_NUM_THREADS=1` and `MKL_NUM_THREADS=1` does not pin the inter-op
+pool. The harness observes those settings without changing them. A
+diagnostic comparison of different profiles cannot authorize replay
+across them or serve as calibration.
+
 ## What the cases establish
 
 * **Handoff**. One worker times out and submits its own single. The same
