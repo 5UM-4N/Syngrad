@@ -1842,6 +1842,7 @@ theorem releaseCompensation_safe (a : Bool) (c p : Nat) :
     releaseCompensation a c p ≤ c ∧
     (a = false → releaseCompensation a c p = 0) := by
   cases a <;> simp [releaseCompensation]
+  exact Nat.min_le_left c p
 
 #print axioms releaseCompensation_safe
 
