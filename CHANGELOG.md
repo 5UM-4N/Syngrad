@@ -51,7 +51,7 @@ Version tags use the `vX.Y.Z` format.
   root is fixed); `c` rounds of sites catch with probability at least
   `(1 - 2^-c)` times the capped wrong mass, so the unchanged collateral rule
   deters up to `9/4` (`c = 2`) or `21/8` (`c = 3`) times the declared cost at
-  `λ = 3`, versus `27/16` today; paying delivered commitments even when their
+  `λ = 3`, versus `27/16` today. In the counterfactual payout model, paying delivered commitments even when their
   group is released makes payoffs release-independent, lowers the reward floor
   to `C + 1` and keeps fabrication unprofitable under any joint law of audits
   and releases; one aggregate lock covers any slash set in a batch; with paid

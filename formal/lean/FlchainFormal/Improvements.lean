@@ -40,8 +40,9 @@ release at the deadline).  Core Lean 4 only: no Mathlib, no
    floor drops from `10^4 C/(10^4 - ρ) + 1` to `C + 1` (`por_floor_le`), a staller can no
    longer push honest members' payoff below `R - c` (`por_griefing_impossible`, compare
    `MoE.break_forced_release_honest_loses`), and fabrication still loses under any joint law
-   of audits and releases (`por_gap_single`).  It complements the stall penalty of
-   ADR 0090 in `MoE.lean`, which charges whoever stalls the group.
+   of audits and releases (`por_gap_single`).  This is a counterfactual definition, never a
+   mint path. ADR 0090 caps compensation by actual collections. Training
+   rewards still require the entire contribution loop and an open reward gate.
 4. **Aggregate collateral for batched commitments** §6: one lock per batch covers any set
    of slashes inside it (`batch_lock_covers`).
 5. **Paying the audit committee, with planted checks (抽查员报酬与钓鱼题)** §7.  Today
@@ -51,7 +52,12 @@ release at the deadline).  Core Lean 4 only: no Mathlib, no
    (`skip_any_loses`).
 6. **Arithmetic of the headline numbers** §8, by `decide`.
 
-What is assumed and not proved is listed in the report and next to each theorem.
+Lazy equivalence requires the trace root to bind the committed training
+result before an independent later beacon draws sites. Bound both waiting
+windows. A missing root, missing beacon or unavailable opening cannot be
+counted as a successful check. Handle attribution separately. The perfect
+planted-check examples assume every planted miss is detected. For guesses
+or identifiable checks use partial_detection below.
 -/
 
 namespace FlchainFormal.Improvements
@@ -485,6 +491,32 @@ theorem lazy_hash_amortised :
 3.35 TB/s takes more than 82 ms, that is at least 13% of the step even before any hashing
 work, while one gradient (0.8 GB) is under 0.25 ms of bandwidth. -/
 theorem eager_bandwidth_floor : 277511733248 * 1000 > 82 * 3350000000000 := by decide
+
+/-- For a row [x,y], the first component of (X Xᵀ) X depends on y.
+    A Muon witness needs coupled blocks or authenticated intermediates.
+    Even for AdamW, bind shared inputs such as global clipping first. -/
+def coupledComponent (x y : Int) : Int := (x * x + y * y) * x
+
+theorem coupled_counterexample :
+    coupledComponent 1 0 ≠ coupledComponent 1 1 := by decide
+
+/-- Use a lower bound on detection given a skip, in basis points.
+    Includes both indistinguishability of plants and chance of a lucky guess. -/
+def effectiveDetection (plantWhenSkipped missGivenPlant : Nat) : Nat :=
+  plantWhenSkipped * missGivenPlant / 10000
+
+theorem partial_detection (f e p m S : Nat)
+    (hb : effectiveDetection p m ≤ 10000)
+    (h : 10000 * e < effectiveDetection p m * (f + S)) :
+    skipSite f (effectiveDetection p m) S < diligentSite f e :=
+  skip_site_loses f e (effectiveDetection p m) S hb h
+
+theorem recognizable_plants :
+    skipSite 1 (effectiveDetection 0 10000) 100 > diligentSite 1 1 := by decide
+
+#print axioms coupled_counterexample
+#print axioms partial_detection
+#print axioms recognizable_plants
 
 end FlchainFormal.Improvements
 

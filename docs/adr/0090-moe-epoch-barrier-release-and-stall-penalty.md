@@ -56,18 +56,24 @@ Adopt **(c)**, decided by the maintainer on 2026-12-14.
   openings. A message is owed only once the messages it depends on are on
   chain. A leader is therefore never blamed for a worker's missing reveal.
   This follows ADR 0056, which skips the withholding slash when no opening
-  was possible. A malformed message that the chain rejects counts as missing.
-* **Who stalled.** When a round is released, a member that missed a message
-  it owed is a *staller*. A member whose owed messages were all included in
-  time is a *keeper*.
-* **Penalty.** Each staller is slashed `π` from its bond.
-* **Compensation.** Each keeper receives `κ` from the slashed amount, with
-  `κ ≤ R`, the round reward per member. The default is `κ = R`, so a release
-  caused by someone else does not change an honest member's pay
-  (`keeper_pay_release_invisible`).
-* **Where the rest goes.** Whatever is slashed beyond the compensation goes
-  to the treasury, never to a member of the group. With `(n − 1)·κ ≤ π`, the
-  slashed amount always covers every keeper (`treasury_nonneg`).
+  was possible. Start a commitment clock at confirmed assignment and input
+  availability, a reveal clock at the confirmed commitment and opening of
+  its phase, and a proposal or opening clock at verifiable receipt of the
+  required upstream material. Record the role, evidence digest, round and
+  height. Allow a full role-specific grace interval. If the interval would
+  end after D, release on time without blaming the downstream party.
+* **Attribution.** Require verifiable evidence of breach and a closed appeal
+  before collection. Missing inclusion, an unavailable dependency or an
+  absent relay receipt alone is inconclusive. Resolve appeals within a fixed
+  window and unlock unproven liabilities. Bound grace and appeal durations
+  in the implementation ADR before enabling any slash.
+* **Penalty and compensation.** Collect π once per proven staller and round.
+  Cap total compensation by actual proceeds, using separate accounting
+  subject to the reward freeze. Default κ = R per keeper applies only with
+  sufficient funds. Distribute shortfalls pro rata with rounding residue
+  and surplus to treasury. No attributable breach means no transfer.
+  The full-payment theorems assume complete collection. Replaying a close
+  cannot collect again, including for an account occupying multiple roles.
 * **Size.** `π = stallPenalty(n, R, G) = max(G + 1, (n − 1)·R)`. Here `G` is a
   protocol parameter that bounds what a staller can gain outside the
   protocol (`stallPenalty_works`).
@@ -77,18 +83,20 @@ Adopt **(c)**, decided by the maintainer on 2026-12-14.
   `L0 + Σ π(open rounds) + π ≤ bond`. Here `L0` is what the bond already
   secures, such as per-commitment collateral. The admission reserves `π`
   for the round. Finalizing a round frees its reservation, and settling a
-  release collects it (`admit_reserves`, `close_frees`). A per-round check
+  release collects only proven liabilities and frees the balance (`admit_reserves`, `close_frees`). A per-round check
   alone is not enough. One bond could then back many concurrent rounds and
   fall short if the worker stalls them all. With five members,
   `R = C = 100` and `G = 0`, a bond of 15,000 passes the per-round check for
   each of 38 rounds, yet stalling all of them owes 15,200
   (`break_unreserved_admission`). The reservation also caps a worker at
   `(bond − L0) / π` open rounds (`reserved_round_count`).
-* **Barrier unchanged.** The crank after `D` and its batched form stay as in
+* **Barrier unchanged.** Record each group once as finalized or released.
+  A released group keeps its previous weights and earns no training reward.
+  Advance only after *every* group is terminal. The crank after `D` and its batched form stay as in
   section 13. The penalty is settled after release and does not delay the
   barrier.
 
-## Guarantees (proved)
+## Guarantees under the binary, fully attributable model (proved)
 
 * An honest member that kept its obligations, with true cost `c ≤ min(R, κ)`,
   never ends a round below zero, whatever the others do
@@ -110,7 +118,7 @@ Adopt **(c)**, decided by the maintainer on 2026-12-14.
 
 * **Inclusion.** A member that sends its messages in time has them included
   before `D`. This needs chain liveness and no censorship over the round's
-  window. If it fails, an honest member is counted as a staller and slashed
+  window. If it fails, the binary model would slash an honest member
   (`break_missed_inclusion_slashed`).
 * **Honest liveness.** If an honest member misses inclusion with probability
   `q`, it participates profitably exactly when `(1 − q)·w > c + q·π`
