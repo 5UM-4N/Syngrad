@@ -11,6 +11,10 @@ Version tags use the `vX.Y.Z` format.
 * Fix the Python SDK's batch call encoding for the runtime's single-field
   `BoundedVec` metadata. Exercise the Rust golden vector and 1, 5, 20 and 32
   signed leaves against a real node before the default smoke run.
+* Check single-submit eligibility before the batch privacy charge. Persist
+  the signed intent before handing it to a relay and verify all business
+  fields at finality on restart. An opt-in owner retry may send the same
+  update once with a fresh VRF without retraining or a second charge.
 
 - Schedule five distinct holders per shard with up to 320 registered active
   workers, 80 placements per task and eight matching attempts per call.

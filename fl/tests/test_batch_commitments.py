@@ -306,3 +306,126 @@ def test_no_fallback_key_no_relay_and_mismatch_never_authorizes_upload(worker):
     with pytest.raises(RuntimeError, match="differs"):
         client.submit_commitment(42, payload)
     client._submit_call.assert_not_called()
+
+
+def test_persistence_failure_cannot_reach_relay_or_single(worker):
+    client, payload = worker
+    client.batch_relay = Mock()
+    payload["persist_batch_leaf"] = Mock(side_effect=OSError("disk unavailable"))
+    with pytest.raises(OSError, match="disk unavailable"):
+        client.submit_commitment(42, payload)
+    client.batch_relay.assert_not_called()
+    client._submit_call.assert_not_called()
+
+
+def recovery_fixture(worker):
+    client, payload = worker
+    leaf = client.sign_commitment_leaf(42, payload, vrf_public_key=VRF)
+    signed = leaf["commitment"]
+    record = dict(signed, submitted_at=99)
+    client.list_commitments = Mock(return_value=[])
+    proof = Mock(return_value=payload["vrf_output"])
+    reads = {
+        ("FlPow", "SubmittedCommitments"): False,
+        ("TaskRegistry", "Tasks"): {"status": "Assigned", "epoch": 7},
+        ("TaskRegistry", "TaskAssignments"): [
+            {"task_id": 42, "worker_id": signed["worker"], "shard_index": 2}
+        ],
+        ("FlPow", "WorkerRecords"): {"vrf_public_key": VRF},
+    }
+
+    def read(module, item, params, block_hash):
+        assert block_hash == "finalized"
+        if item == "SubmittedCommitments":
+            assert params == [signed["worker"], 42, 7, 2]
+        return reads[(module, item)]
+
+    client._query_value = read
+    client._wait_for_finalized_vector_commitment.return_value = record
+    args = dict(
+        task_id=42,
+        epoch=7,
+        shard_index=2,
+        record=None,
+        vrf_public_key=VRF,
+        prepare_retry=proof,
+    )
+    return client, leaf, record, args, reads
+
+
+@pytest.mark.parametrize("source", ["first", "recheck", "race", "absent"])
+def test_signed_restart_reconciles_exact_final_bytes(worker, source):
+    client, leaf, record, args, _ = recovery_fixture(worker)
+    if source == "first":
+        args["record"] = record
+    elif source == "recheck":
+        client.list_commitments.return_value = [record]
+    elif source == "race":
+        client._submit_call.side_effect = ConnectionError("relay landed concurrently")
+        client.get_vector_commitment.return_value = record
+    assert client.reconcile_batch_leaf(leaf, **args) == record
+    if source in ("first", "recheck"):
+        args["prepare_retry"].assert_not_called()
+        client._submit_call.assert_not_called()
+    else:
+        args["prepare_retry"].assert_called_once_with()
+        client._submit_call.assert_called_once()
+        call = client._submit_call.call_args.args[0]
+        assert client._submit_call.call_args.kwargs["keypair"] is client._signer
+        original = client._commitment_payload(42, worker[1])
+        original["submitted_at"] = 0
+        assert bytes(call.data.data)[2:] == encode(original)
+
+
+@pytest.mark.parametrize(
+    "issue",
+    [
+        "wrong-genesis",
+        "other-owner",
+        "bad-scope",
+        "tampered",
+        "already-submitted",
+        "missing-index",
+        "unassigned",
+        "old-epoch",
+        "changed-vrf",
+        "ambiguous",
+        "no-consent",
+        "wrong-bytes",
+        "lost-receipt",
+        "rpc",
+    ],
+)
+def test_signed_restart_refuses_ambiguity_and_changed_business_fields(worker, issue):
+    client, leaf, record, args, reads = recovery_fixture(worker)
+    if issue == "wrong-genesis":
+        client.get_genesis_hash = lambda: h(91)
+    elif issue == "other-owner":
+        client._signer.public_key = h(41)
+    elif issue == "bad-scope":
+        args["epoch"] = 6
+    elif issue == "tampered":
+        leaf["signature"] = {"Sr25519": "0x" + "00" * 64}
+    elif issue == "already-submitted":
+        reads["FlPow", "SubmittedCommitments"] = True
+    elif issue == "missing-index":
+        reads["FlPow", "SubmittedCommitments"] = None
+    elif issue == "unassigned":
+        reads["TaskRegistry", "TaskAssignments"] = []
+    elif issue == "old-epoch":
+        reads["TaskRegistry", "Tasks"]["epoch"] = 8
+    elif issue == "changed-vrf":
+        args["vrf_public_key"] = h(51)
+    elif issue == "ambiguous":
+        client.list_commitments.return_value = [record, record]
+    elif issue == "no-consent":
+        args["prepare_retry"] = None
+    elif issue == "wrong-bytes":
+        args["record"] = dict(record, dp_sigma_quantized=1)
+    elif issue == "lost-receipt":
+        client._wait_for_finalized_vector_commitment.return_value = None
+    elif issue == "rpc":
+        client.list_commitments.side_effect = ConnectionError("no finalized state")
+    with pytest.raises((ValueError, RuntimeError, ConnectionError)):
+        client.reconcile_batch_leaf(leaf, **args)
+    assert client._submit_call.call_count == int(issue == "lost-receipt")
