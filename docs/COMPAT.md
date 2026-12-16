@@ -35,6 +35,10 @@ wire fields, receipt or signature/proof domains. FL stays at 14. The
 * A client with a V5 context reader now waits for the finalized beacon even
   in development. Configure the durable spool and raw write-once store.
   Protocol-3 test mailboxes must explicitly omit the V5 context reader.
+* The worker can continue polling the current upload during a finalized
+  replay hold. A confirmed hold on the same attempt renews its ordinary
+  watchdog, bounded by one 5,400-second seed wait. The wire format and
+  completion requirements stay unchanged. Recompute the worker fingerprint.
 
 ### Upgrade procedure
 

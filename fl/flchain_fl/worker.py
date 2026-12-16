@@ -419,6 +419,53 @@ class PendingCommitmentRecoveryError(RuntimeError):
         self.submission_state = str(submission_state)
 
 
+# A replay can outlast the ordinary sketch timeout by many blocks. Bound
+# the whole wait from the first accepted upload, including stalled chains.
+_MAX_REPLAY_SEED_WAIT = 5_400.0
+
+
+def _live_seed_context(chain, task_id, shard_index, epoch, *, require_hold=False):
+    """Identify one live attempt. Only a pinned gate can extend its wait."""
+    reader = getattr(chain, "get_finalized_receipt_authority", None)
+    if shard_index is None or not callable(reader):
+        return None
+    try:
+        state = reader(task_id, shard_index=shard_index)
+        if not isinstance(state, dict) or state.get("authority_source") != "live":
+            return None
+        head = state.get("finalized_head")
+        leader = state.get("leader")
+        round_id = state.get("round_id")
+        attempt = state.get("attempt")
+        if (
+            type(state.get("task_epoch")) is not int
+            or state["task_epoch"] != epoch
+            or type(state.get("shard_index")) is not int
+            or state["shard_index"] != shard_index
+            or type(round_id) is not int
+            or not 0 <= round_id < 2**32
+            or type(attempt) is not int
+            or not 1 <= attempt < 2**32
+            or not isinstance(leader, str)
+            or not leader
+            or not isinstance(head, str)
+            or not head
+            or state.get("phase") not in {"Open", "CommitClosed", "SeedFinalized"}
+        ):
+            return None
+        if require_hold and (
+            state["phase"] != "SeedFinalized"
+            or chain.get_round_audit_pending(
+                task_id, shard_index=shard_index, block_hash=head
+            )
+            is not True
+        ):
+            return None
+        return round_id, attempt, leader
+    except Exception:  # noqa: BLE001 - unknown state retains the ordinary timeout
+        return None
+
+
 class AggregatorClient:
     _RETRYABLE_GRPC_CODES = (
         frozenset(
@@ -2675,6 +2722,8 @@ class AggregatorClient:
         timeout: float = 30.0,
         interval: float = 0.2,
         on_wait: Any = None,
+        shard_index: int | None = None,
+        round_watchdog: RoundWatchdog | None = None,
     ) -> tuple[bytes, list[str]]:
         """Poll for the shared sketch seed plus the round's dropped workers.
 
@@ -2690,8 +2739,19 @@ class AggregatorClient:
         worker to upload waits on a set that only it can complete. Driving
         ``chain_openings.poll()`` from here breaks it. Exceptions from the
         callback are swallowed: a failed opening submission is retried on the
-        next pass and must never abort the round leg."""
-        deadline = time.monotonic() + timeout
+        next pass and must never abort the round leg.
+
+        The daemon supplies the uploaded shard. Keep polling the existing
+        upload during a confirmed on-chain replay, rechecking the attempt
+        and gate at each ordinary timeout without resetting the hard cap.
+        Only an actual seed response can advance the data plane.
+        """
+        started = time.monotonic()
+        deadline = started + timeout
+        replay_limit = started + _MAX_REPLAY_SEED_WAIT
+        chain = getattr(self, "_chain_client", None)
+        context = _live_seed_context(chain, task_id, shard_index, epoch)
+        extended = False
         while True:
             response = self.get_round_sketch_seed(
                 worker_id=worker_id, task_id=task_id, epoch=epoch
@@ -2700,14 +2760,52 @@ class AggregatorClient:
                 return bytes(response.sketch_seed), [
                     str(worker) for worker in response.dropped_worker_ids
                 ]
-            if time.monotonic() >= deadline:
-                raise SeedNotReadyTimeout("timed out waiting for the round sketch seed")
+            now = time.monotonic()
+            if now >= deadline:
+                if (
+                    context is None
+                    or timeout <= 0
+                    or now >= replay_limit
+                    or _live_seed_context(
+                        chain, task_id, shard_index, epoch, require_hold=True
+                    )
+                    != context
+                ):
+                    raise SeedNotReadyTimeout(
+                        "timed out waiting for the round sketch seed"
+                    )
+                if not extended:
+                    print(
+                        json.dumps(
+                            {
+                                "event": "worker_waiting_for_replay",
+                                "task_id": task_id,
+                                "shard_index": shard_index,
+                                "epoch": epoch,
+                                "round_id": context[0],
+                                "attempt": context[1],
+                            }
+                        ),
+                        flush=True,
+                    )
+                    extended = True
+                # Only a successful pinned read can renew the normal
+                # per-round watchdog. A stuck RPC still trips its timer.
+                if round_watchdog is not None:
+                    round_watchdog.arm(epoch=epoch)
+                deadline = min(now + timeout, replay_limit)
+                # Replay progress is block-paced. Keep the disclosure and
+                # opening pumps running without a five-Hz RPC loop.
+                interval = max(interval, 1.0)
             if on_wait is not None:
                 try:
                     on_wait()
                 except Exception:  # noqa: BLE001 - retried next iteration
                     pass
-            time.sleep(interval)
+            if extended:
+                time.sleep(min(interval, max(0.0, deadline - time.monotonic())))
+            else:
+                time.sleep(interval)
 
     def submit_sketch_opening(
         self,
@@ -6620,6 +6718,7 @@ def _submit_v2_data_plane(
     sketch_dim: int,
     seed_timeout: float = 60.0,
     on_wait: Any = None,
+    round_watchdog: RoundWatchdog | None = None,
 ) -> Any:
     """Complete the aggregator-side V2 vector data plane for one round.
 
@@ -6649,6 +6748,8 @@ def _submit_v2_data_plane(
         task_id=task_id,
         epoch=epoch,
         timeout=seed_timeout,
+        shard_index=shard_index,
+        round_watchdog=round_watchdog,
         on_wait=on_wait,
     )
     opening = build_sketch_opening(
@@ -8326,6 +8427,7 @@ def main() -> int:
                             v2_update=result.v2_update,
                             sketch_dim=config.verification.sketch_dim,
                             on_wait=_pump_chain_openings,
+                            round_watchdog=round_watchdog,
                         )
                 if result.v2_update is not None and completion_response is not None:
                     # The terminal marker is part of delivery: a failed fsync

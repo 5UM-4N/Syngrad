@@ -68,11 +68,26 @@ challenge blocks take about 40 minutes before the first possible
 unchallenged finalization. The chain's 1,600-block evidence deadline
 takes about 80 minutes. The rehearsal allows 5,400 seconds for an
 explicit replay hold, keeps its development fallback outside the test
-window, and sets a 5,700-second worker watchdog. The ordinary 600-second
-cap still applies to missing verdicts in production when a finalized
-hold was never observed. The smoke settings do not
-change chain deadlines, finality, DP accounting or statistical thresholds.
-A stalled chain can still exceed a finite wall-clock budget.
+window and exercises the default 180-second Substrate worker watchdog.
+The aggregator retains its ordinary 600-second abort cap if it never
+observes a finalized hold. A stalled chain can exceed a finite time budget.
+
+After uploading the vector the worker remembers the live finalized task
+epoch, shard, round, attempt and leader. At the ordinary 60-second seed
+timeout it reads the live authority again and queries `RoundAuditPending`
+at that same finalized head. Only the original attempt in `SeedFinalized`
+with an explicit true gate gets another poll interval and a watchdog
+renewal. The worker keeps pumping openings and audit disclosures. Its
+absolute wait limit is 5,400 seconds from the start of this seed wait.
+A missing read, a changed attempt or a dropped connection leaves normal
+recovery in charge. A blocked RPC still has the watchdog as a backstop.
+The gate alone cannot authorize an opening or mark the payload delivered.
+
+Under the fault-free transport in the honest and four-opening cases, the
+rehearsal requires one signed payload receipt per unique chunk and one
+completion receipt per worker. On the earlier four-opening build, 153 seed
+timeouts led to 157 signed payload receipts for four one-chunk uploads.
+These counts describe the fixture and do not measure WAN traffic.
 
 The operator checks a finalized snapshot before sending an Aggregation
 crank. A live phase waits until its deadline. A pending replay also wakes

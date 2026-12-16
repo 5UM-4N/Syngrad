@@ -983,8 +983,12 @@ verdicts and open challenges pin evidence through pruning. Full history
 stops new writes until space can be reclaimed.
 
 **Data plane.** Workers continue pumping both chain openings and selected
-audit reveals while waiting for the aggregate. The leader waits for commit
-quiescence before fixing the seed. The aggregator refreshes the finalized
+audit reveals while waiting for the aggregate. Only a finalized hold for
+the same live epoch, shard, round, attempt and leader extends the seed
+wait. The worker rechecks the gate at the authority's finalized head
+before renewing the watchdog. The total extended wait has a fixed cap.
+A hold never authorizes an opening, completion or vote. The leader waits
+for commit quiescence before fixing the seed. The aggregator refreshes the finalized
 round and evidence status per shard outside the service lock. A nonempty
 legacy label set cannot become a list of dropout authorizations. Keep the
 mask plan bound to the same frozen attempt. A check that was never applicable

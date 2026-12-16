@@ -97,7 +97,8 @@ elif [[ "${SMOKE_STRICT_DATA:-}" == replay ]]; then
   export AGGREGATOR_ROUND_ABORT_SECONDS=600
   export AGGREGATOR_REPLAY_ABORT_SECONDS=5400
   export AGGREGATOR_EXCLUSION_WAIT_SECONDS=6000
-  export FL_WORKER_ROUND_WATCHDOG_SECONDS=5700
+  # Keep the normal substrate watchdog, including during a long replay.
+  export FL_WORKER_ROUND_WATCHDOG_SECONDS=180
 fi
 export WORKER_MODEL="$SMOKE_MODEL"
 export MODEL_HASH="$SMOKE_MODEL"
@@ -849,6 +850,7 @@ for index, signer_uri in enumerate(signers, start=1):
         )
     current_payload_receipts = 0
     completion_receipts = 0
+    current_chunks = set()
     for receipt in receipts:
         signer_pub = bytes.fromhex(receipt.signer)
         if signer_pub != bytes(aggregator.public_key):
@@ -880,6 +882,10 @@ for index, signer_uri in enumerate(signers, start=1):
             )
             if protocol_version == PAYLOAD_PROTOCOL_VERSION:
                 current_payload_receipts += 1
+                current_chunks.add((
+                    receipt.task_id, receipt.shard_index, receipt.round_id,
+                    receipt.attempt, receipt.scope, receipt.index,
+                ))
             if protocol_version == COMPLETION_RECEIPT_PROTOCOL_VERSION:
                 if int(receipt.index) != COMPLETION_RECEIPT_INDEX:
                     raise SystemExit(
@@ -926,6 +932,14 @@ for index, signer_uri in enumerate(signers, start=1):
             f"streaming smoke FAILED: worker-{index} persisted no current "
             f"payload-protocol-{PAYLOAD_PROTOCOL_VERSION} receipt"
         )
+    if os.environ.get("SMOKE_STRICT_DATA") == "replay":
+        if not current_payload_receipts or current_payload_receipts != len(current_chunks):
+            raise SystemExit(
+                f"worker-{index} has {current_payload_receipts} payload receipts "
+                f"for {len(current_chunks)} unique chunks during replay"
+            )
+        if completion_receipts != 1:
+            raise SystemExit(f"worker-{index} expected one completion after replay")
     summary[f"worker-{index}"] = {
         "total": len(receipts),
         "payload_current": current_payload_receipts,

@@ -5,7 +5,6 @@ from __future__ import annotations
 from types import SimpleNamespace
 
 import pytest
-
 from flchain_fl.sketch import coordinate_merkle_root
 from flchain_fl.worker import _submit_v2_data_plane
 
@@ -111,3 +110,198 @@ def test_opening_failure_window_never_polls_or_reveals_threshold_plan(
         )
 
     assert client.events == ["vector", "seed", "opening"]
+
+
+class _ReplayClock:
+    def __init__(self):
+        self.now = 0.0
+        self.renewals = []
+        self.polls = []
+
+    def monotonic(self):
+        return self.now
+
+    def sleep(self, seconds):
+        assert 0 < seconds <= 1
+        self.now += seconds
+
+    def arm(self, *, epoch):
+        self.renewals.append((epoch, self.now))
+
+
+class _HeldClient(_OrderingClient):
+    """Use the real seed wait with scripted finalized heads and a virtual clock."""
+
+    def __init__(self, monkeypatch, *, ready_at=4):
+        from flchain_fl import worker
+
+        super().__init__()
+        self.clock = _ReplayClock()
+        monkeypatch.setattr(worker, "time", self.clock)
+        self._chain_client = self
+        self.wait_for_round_sketch = (
+            worker.AggregatorClient.wait_for_round_sketch.__get__(self)
+        )
+        self.ready_at = ready_at
+        self.observed = []
+        self.gate_reads = []
+        self.pending = True
+        self.initial = {}
+        self.changes = {}
+
+    def get_finalized_receipt_authority(self, task_id, *, shard_index):
+        self.observed.append((task_id, shard_index))
+        n = len(self.observed)
+        snapshot = {
+            "authority_source": "live",
+            "task_epoch": EPOCH,
+            "round_id": 18,
+            "attempt": 3,
+            "leader": "bonded-leader",
+            "shard_index": SHARD_INDEX,
+            "phase": "Open" if n == 1 else "SeedFinalized",
+            "finalized_head": f"0x{n:064x}",
+        }
+        return snapshot | (self.initial if n == 1 else self.changes)
+
+    def get_round_audit_pending(self, task_id, *, shard_index, block_hash):
+        self.gate_reads.append((task_id, shard_index, block_hash))
+        if isinstance(self.pending, Exception):
+            raise self.pending
+        return self.pending
+
+    def get_round_sketch_seed(self, **_kwargs):
+        return SimpleNamespace(
+            ready=self.clock.now >= self.ready_at,
+            sketch_seed=b"s" * 32,
+            dropped_worker_ids=[],
+        )
+
+    def run(self):
+        return _submit_v2_data_plane(
+            self,
+            worker_id=WORKER_ID,
+            task_id=TASK_ID,
+            epoch=EPOCH,
+            shard_index=SHARD_INDEX,
+            v2_update=_v2_update(),
+            sketch_dim=3,
+            seed_timeout=1.0,
+            round_watchdog=self.clock,
+            on_wait=lambda: self.clock.polls.append(self.clock.now),
+        )
+
+
+def test_replay_keeps_one_upload_pumps_openings_and_rechecks_same_head(
+    monkeypatch, capsys
+):
+    client = _HeldClient(monkeypatch)
+    assert client.run().accepted
+    assert client.events == ["vector", "opening", "plan-and-reveal", "anchor"]
+    assert client.observed == [(TASK_ID, SHARD_INDEX)] * 4
+    assert client.gate_reads == [
+        (TASK_ID, SHARD_INDEX, f"0x{n:064x}") for n in (2, 3, 4)
+    ]
+    assert client.clock.renewals == [(EPOCH, t) for t in (1, 2, 3)]
+    assert {1.0, 2.0, 3.0} <= set(client.clock.polls)
+    assert capsys.readouterr().out.count("worker_waiting_for_replay") == 1
+
+
+@pytest.mark.parametrize(
+    "pending", [False, None, 1, "true", ConnectionError("unavailable")]
+)
+def test_unconfirmed_gate_does_not_extend_seed_wait(monkeypatch, pending):
+    from flchain_fl.worker import SeedNotReadyTimeout
+
+    client = _HeldClient(monkeypatch)
+    client.pending = pending
+    with pytest.raises(SeedNotReadyTimeout):
+        client.run()
+    assert client.events == ["vector"]
+    assert client.clock.renewals == []
+    assert client.clock.now == 1
+
+
+@pytest.mark.parametrize(
+    "change",
+    [
+        {"authority_source": "terminal"},
+        {"task_epoch": EPOCH + 1},
+        {"shard_index": 0},
+        {"phase": "Open"},
+        {"phase": "OpeningsVerified"},
+        {"phase": "Aborted"},
+        {"round_id": 19},
+        {"attempt": 4},
+        {"attempt": True},
+        {"leader": "replacement"},
+        {"round_id": False},
+        {"finalized_head": None},
+        {"leader": ""},
+    ],
+)
+def test_different_or_malformed_round_cannot_renew_watchdog(monkeypatch, change):
+    from flchain_fl.worker import SeedNotReadyTimeout
+
+    client = _HeldClient(monkeypatch)
+    client.changes = change
+    with pytest.raises(SeedNotReadyTimeout):
+        client.run()
+    assert client.events == ["vector"]
+    assert client.clock.renewals == []
+
+
+def test_no_authority_at_upload_cannot_adopt_later_attempt(monkeypatch):
+    from flchain_fl.worker import SeedNotReadyTimeout
+
+    client = _HeldClient(monkeypatch)
+    client.initial = {"finalized_head": None}
+    with pytest.raises(SeedNotReadyTimeout):
+        client.run()
+    assert client.clock.renewals == client.gate_reads == []
+
+
+def test_stalled_replay_has_one_nonrenewable_absolute_limit(monkeypatch):
+    from flchain_fl import worker
+
+    monkeypatch.setattr(worker, "_MAX_REPLAY_SEED_WAIT", 2.5)
+    client = _HeldClient(monkeypatch)
+    with pytest.raises(worker.SeedNotReadyTimeout):
+        client.run()
+    assert client.clock.now == 2.5
+    assert client.clock.renewals == [(EPOCH, 1), (EPOCH, 2)]
+    assert client.events == ["vector"]
+
+
+def test_endpoint_failure_while_waiting_still_propagates(monkeypatch):
+    client = _HeldClient(monkeypatch)
+    read = client.get_round_sketch_seed
+
+    def failed_after_one_hold(**kwargs):
+        if client.clock.now >= 2:
+            raise ConnectionError("connection lost")
+        return read(**kwargs)
+
+    client.get_round_sketch_seed = failed_after_one_hold
+    with pytest.raises(ConnectionError, match="connection lost"):
+        client.run()
+    assert client.clock.renewals == [(EPOCH, 1)]
+    assert client.events == ["vector"]
+
+
+def test_replay_release_without_seed_does_not_renew_or_open(monkeypatch):
+    from flchain_fl.worker import SeedNotReadyTimeout
+
+    client = _HeldClient(monkeypatch)
+    read = client.get_round_audit_pending
+
+    def released(task_id, **kwargs):
+        client.pending = client.clock.now < 2
+        return read(task_id, **kwargs)
+
+    client.get_round_audit_pending = released
+    with pytest.raises(SeedNotReadyTimeout):
+        client.run()
+    assert client.clock.renewals == [(EPOCH, 1)]
+    assert client.clock.now == 2
+    assert client.events == ["vector"]
