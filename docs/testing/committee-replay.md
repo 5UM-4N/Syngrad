@@ -34,6 +34,9 @@ An assignee that never registers blocks the initial key roster. This is
 distinct from a dropout after all five have distributed their shares.
 The four-opener test preserves the roster requirement and verifies the
 fifth holder's barrier evidence before accepting four completion receipts.
+It also reads a fresh ops report and requires exactly one unscored seed
+fixation. A finalized replay verdict alone cannot establish that the
+aggregator continued through checkpoint creation and receipt delivery.
 
 The standard strict test still checks a clean finish. Use
 `SMOKE_STRICT_DATA=diverse` for the original heterogeneous data without
@@ -53,7 +56,10 @@ final checkpoint or abort. Retain the source revision and final block
 hashes with the report. After a reveal, a poll with no pending journal
 entry cannot establish that a voter missed the commit phase. A closed or
 duplicate reveal response cannot establish that the signed bytes landed.
-Use the finalized vote list to confirm each voter and verdict.
+Use the finalized vote list to confirm each voter and verdict. The base
+committee retires during the challenge window. A retained vote with a
+valid verdict and deadline suppresses the missing-committee warning only
+for that base vote. A missing challenge committee still causes abstention.
 Private journals, envelopes and training records
 must stay out of uploaded logs.
 

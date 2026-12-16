@@ -229,6 +229,11 @@ rm -f "$FLCHAIN_UNMASK_RELAY_STATE_FILE" "$FLCHAIN_AGGREGATOR_ROUND_STATE_FILE" 
   "$FLCHAIN_AGGREGATOR_ROUND_STATE_FILE-shm" "$AGGREGATOR_STATE_FILE"
 mkdir -p "$RECEIPT_ROOT" "$RUN_DIR/worker-state" "$PRIVATE_STATE_DIR"
 chmod 700 "$RECEIPT_ROOT" "$RUN_DIR/worker-state" "$PRIVATE_STATE_DIR"
+if [[ "${SMOKE_STRICT_DATA:-}" == replay && "${SMOKE_REPLAY_CASE:-}" == four ]]; then
+  # Each run must demonstrate a new unscored seed fixation, even on retry.
+  replay_ops_dir="$(mktemp -d "$PRIVATE_STATE_DIR/replay-ops.XXXXXXXX")"
+  export FLCHAIN_OPS_REPORT_PATH="$replay_ops_dir/ops.json"
+fi
 bash "$ROOT_DIR/scripts/local_testnet.sh" up
 
 if [[ "${SMOKE_STRICT_DATA:-}" == replay ]]; then
@@ -776,6 +781,17 @@ if [[ "${SMOKE_STRICT_DATA:-}" == replay && "${SMOKE_REPLAY_CASE:-}" == four ]];
     echo "missing fifth worker's threshold setup evidence" >&2
     exit 1
   fi
+  "$PYTHON_BIN" - <<'PY'
+import json
+import os
+from pathlib import Path
+
+report = json.loads(Path(os.environ["FLCHAIN_OPS_REPORT_PATH"]).read_text(encoding="utf-8"))
+count = report["summary"].get("rounds_folded_unscored_cohort")
+if type(count) is not int or count != 1:
+    raise SystemExit(f"expected one unscored seed fixation, observed {count!r}")
+print(json.dumps({"event": "unscored_seed_verified", "count": count}))
+PY
   WORKERS=4
 fi
 

@@ -4453,12 +4453,9 @@ class SubstrateRPCClient:
             if len(values) < 3:
                 raise ValueError("SettledAuditVotes returned a malformed tuple")
             verdict, deadline = values[0], values[2]
-        if verdict is None or deadline is None:
-            raise ValueError("SettledAuditVotes is missing verdict/deadline")
-        return {
-            "verdict": bool(verdict),
-            "challenge_deadline": int(deadline),
-        }
+        if not isinstance(verdict, bool) or type(deadline) is not int or deadline <= 0:
+            raise ValueError("SettledAuditVotes returned an invalid verdict/deadline")
+        return {"verdict": verdict, "challenge_deadline": deadline}
 
     def audit_challenge_open(self, key: bytes) -> bool:
         """Whether a second committee still needs the original reveal."""

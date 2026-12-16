@@ -687,7 +687,12 @@ provide failover (leader rotates on timeout/challenge). Per aggregator host:
   context, and a positive, finite `AGGREGATOR_ROUND_ABORT_SECONDS`. The
   finalized chain authorizes release. Individual MAD flags cannot authorize
   participant removal. Alert on
-  `flchain_rounds_abandoned_exclusion_verdict_missing_total`. Allow time for
+  `flchain_rounds_abandoned_exclusion_verdict_missing_total`. Check
+  `flchain_rounds_abandoned_statistical_anomaly_total` for stale labels and
+  `flchain_rounds_abandoned_below_quorum_total` for lost recovery quorum.
+  `flchain_rounds_folded_unscored_cohort_total` counts rounds when the
+  aggregator fixes the survivor set without a MAD score. Verify completion
+  separately using the finalized checkpoint and signed receipts. Allow time for
   delayed selection, voting, challenge expiry and finality. Ordinary
   waits default to 600 seconds. Only a finalized `RoundAuditPending`
   for the active attempt switches the evidence wait to the positive,

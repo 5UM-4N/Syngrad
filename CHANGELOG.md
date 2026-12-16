@@ -26,6 +26,9 @@ Version tags use the `vX.Y.Z` format.
   bounded wait. Exercise seven-voter replay on a strict dev node and
   distinguish missing local vote state from a confirmed abstention.
   Avoid sending repeated round cranks while finalized replay evidence is pending.
+  Register the unscored cohort and statistical abort counters so reporting
+  cannot interrupt those paths. Recognize retired base committees during
+  the challenge window without inferring a final verdict.
   See [committee replay](docs/testing/committee-replay.md).
 
 ### Runtime spec 57 / FL 14: worker-signed commitment batches (ADR 0094)

@@ -3691,16 +3691,6 @@ class AggregatorWorkerService(worker_pb2_grpc.WorkerServiceServicer if worker_pb
             return
         if excluded:
             self._ops_report.increment("workers_excluded", len(excluded))
-        if self._enforce_exclusion and any(
-            (int(task_id), int(self._expected_shard_for(record)))
-            in self._round_exclusion_unscored
-            for record in workers.values()
-        ):
-            # S6a could not score this cohort (too small or ragged), so the
-            # fold has no statistical check. Dropout can leave fewer than
-            # five actual openings even with a full five-worker assignment.
-            # The chain independently requires replay in that case.
-            self._ops_report.increment("rounds_folded_unscored_cohort")
         dropped = round_worker_ids - survivors
         round_seed = os.urandom(32)
         fixed_wall_at = time.time()
@@ -3725,6 +3715,16 @@ class AggregatorWorkerService(worker_pb2_grpc.WorkerServiceServicer if worker_pb
         if reveal_wall_at is not None:
             self._v2_reveal_phase_at[key] = self._v2_seed_fixed_at[key]
             self._v2_reveal_phase_wall_at[key] = reveal_wall_at
+        if self._enforce_exclusion and any(
+            (int(task_id), int(self._expected_shard_for(record)))
+            in self._round_exclusion_unscored
+            for record in workers.values()
+        ):
+            # S6a could not score this cohort (too small or ragged), so the
+            # fold has no statistical check. Dropout can leave fewer than
+            # five actual openings even with a full five-worker assignment.
+            # The chain independently requires replay in that case.
+            self._ops_report.increment("rounds_folded_unscored_cohort")
         if timed_out:
             self._ops_report.increment("round_timeouts")
         if started is not None:

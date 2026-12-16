@@ -755,6 +755,11 @@ class AuditCommitteeVoter:
             # Only vote on committees we were actually sampled onto.
             committee = self._chain.audit_committee(key) or []
             if not committee:
+                # A provisional base verdict retires the voting committee but
+                # retains the audit during the challenge window. No votes are
+                # due in this state. Never infer finality or drop the journal.
+                if not is_challenge and self._base_vote_closed(base_key):
+                    continue
                 events.append(
                     {
                         "event": "audit_vote_abstained",
@@ -958,6 +963,19 @@ class AuditCommitteeVoter:
                 )
             )
         return events
+
+    def _base_vote_closed(self, key: bytes) -> bool:
+        reader = getattr(self._chain, "settled_audit_vote", None)
+        if not callable(reader):
+            return False
+        try:
+            record = reader(key)
+        except Exception:
+            return False
+        if not isinstance(record, dict) or not isinstance(record.get("verdict"), bool):
+            return False
+        deadline = record.get("challenge_deadline")
+        return type(deadline) is int and deadline > 0
 
     def _vote_window(self, key: bytes) -> tuple[AuditVoteWindow | None, str]:
         """Read both spec-33 phase deadlines without a fail-open fallback."""
