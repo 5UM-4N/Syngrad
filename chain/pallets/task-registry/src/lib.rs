@@ -1444,7 +1444,7 @@ pub mod pallet {
             } else {
                 VerifierRuntimeFingerprints::<T>::insert(&who, fingerprints);
             }
-            Self::refresh_verifier_fingerprint_index(&who, &previous);
+            Self::refresh_verifier_fingerprint_index(&who, &previous)?;
             Self::deposit_event(Event::VerifierRuntimeFingerprintsSet {
                 account: who,
                 count,
@@ -1835,7 +1835,7 @@ pub mod pallet {
             // A re-bond that tops up a slashed bond, or cancels a pending
             // unbond, can make a declared verifier eligible again.
             let declared = VerifierRuntimeFingerprints::<T>::get(&who);
-            Self::refresh_verifier_fingerprint_index(&who, &declared);
+            Self::refresh_verifier_fingerprint_index(&who, &declared)?;
             Self::deposit_event(Event::VerifierBonded {
                 account: who,
                 amount: bond,
@@ -1874,7 +1874,7 @@ pub mod pallet {
             let release_at = frame_system::Pallet::<T>::block_number()
                 .saturating_add(UnbondingDelay::<T>::get());
             PendingVerifierUnbonds::<T>::insert(&who, release_at);
-            Self::refresh_verifier_fingerprint_index(&who, &previous);
+            Self::refresh_verifier_fingerprint_index(&who, &previous)?;
             Self::deposit_event(Event::VerifierUnbonding {
                 account: who,
                 release_at,
@@ -1900,7 +1900,7 @@ pub mod pallet {
             PendingVerifierUnbonds::<T>::remove(&who);
             VerifierBonds::<T>::remove(&who);
             let previous = VerifierRuntimeFingerprints::<T>::take(&who);
-            Self::refresh_verifier_fingerprint_index(&who, &previous);
+            Self::refresh_verifier_fingerprint_index(&who, &previous)?;
             let reserved = <T::Currency as frame_support::traits::NamedReservableCurrency<
                 T::AccountId,
             >>::reserved_balance_named(&VERIFIER_RESERVE_ID, &who);
@@ -2634,7 +2634,7 @@ pub mod pallet {
         pub fn refresh_verifier_fingerprint_index(
             who: &T::AccountId,
             previous: &super::RuntimeFingerprints,
-        ) {
+        ) -> DispatchResult {
             let current = VerifierRuntimeFingerprints::<T>::get(who);
             let list = VerifierList::<T>::get();
             let rank = list.iter().position(|entry| entry == who);
@@ -2664,9 +2664,12 @@ pub mod pallet {
                                 .is_none_or(|other| other > rank)
                         })
                         .unwrap_or(members.len());
-                    if members.try_insert(at, who.clone()).is_err() {
-                        continue;
-                    }
+                    // An impossible overflow signals a stale or inconsistent
+                    // entry. Abort the entire dispatch, including prior keys,
+                    // instead of silently publishing a partial declaration.
+                    members
+                        .try_insert(at, who.clone())
+                        .map_err(|_| Error::<T>::TooManyVerifiers)?;
                 }
                 if members.is_empty() {
                     VerifiersByFingerprint::<T>::remove(key);
@@ -2674,6 +2677,7 @@ pub mod pallet {
                     VerifiersByFingerprint::<T>::insert(key, members);
                 }
             }
+            Ok(())
         }
 
         /// Take `who` out of every entry it declared. Used by

@@ -10,7 +10,7 @@ training step. This document specifies both tracks and their interaction.
 | Capability | Value |
 |---|---:|
 | Runtime `spec_version` | `57` |
-| FL protocol version | `13` |
+| FL protocol version | `14` |
 | Consensus | `aura, grandpa` |
 | Validator source | `dpos-session` |
 | Audit probability (bps) | `2500` |

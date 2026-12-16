@@ -172,6 +172,8 @@ impl crate::Config for Test {
     // spec 46: a short grace window keeps the skip tests cheap while still
     // exercising the not-yet-elapsed refusal.
     type EmptyEpochGraceBlocks = ConstU32<10>;
+    type BatchProtocolVersion = ConstU32<14>;
+    type LeafSignatureFilter = frame_support::traits::Everything;
     type MaxBatchLeaves = ConstU32<8>;
     type LeafSignature = sp_runtime::testing::TestSignature;
     #[cfg(feature = "runtime-benchmarks")]
@@ -5575,7 +5577,8 @@ fn run_with_drain_budget(starve: bool) -> Vec<u64> {
         let _ = FlPow::pin_audit_selection_entropy(10);
         let tiny = <() as crate::WeightInfo>::audit_queue_base()
             .saturating_add(<() as crate::WeightInfo>::audit_queue_step().saturating_mul(3))
-            .saturating_add(<() as crate::WeightInfo>::resolve_audit_selection(true));
+            .saturating_add(<() as crate::WeightInfo>::resolve_audit_selection(true))
+            .saturating_add(<() as crate::WeightInfo>::bootstrap_committee());
         let used = FlPow::drain_audit_selections(10, tiny);
         assert!(used.all_lte(tiny), "the drain never exceeds its budget");
         let left = FlPow::queued_audit_selections(10).len() as u64;
@@ -5622,7 +5625,8 @@ fn audit_queue_drains_in_submission_order_across_heights() {
         // all ten: every partial drain must remove a prefix and leave a suffix.
         let small = <() as crate::WeightInfo>::audit_queue_base()
             .saturating_add(<() as crate::WeightInfo>::audit_queue_step().saturating_mul(2))
-            .saturating_add(<() as crate::WeightInfo>::resolve_audit_selection(true));
+            .saturating_add(<() as crate::WeightInfo>::resolve_audit_selection(true))
+            .saturating_add(<() as crate::WeightInfo>::bootstrap_committee());
         let order: Vec<u64> = (0..5u64).map(|i| 10_000 + i).collect();
         let mut rounds = 0;
         while !FlPow::queued_audit_selections(3).is_empty() {
@@ -5910,7 +5914,7 @@ fn batch_commitment(worker: u64, shard_index: u16) -> GradientCommitmentData<u64
 }
 
 fn sign_leaf(signer: u64, commitment: GradientCommitmentData<u64>) -> crate::SignedLeafOf<Test> {
-    let message = crate::batch_leaf_message(&genesis_hash(), &commitment);
+    let message = crate::batch_leaf_message(14, &genesis_hash(), &commitment);
     crate::SignedLeafData {
         commitment,
         signature: sp_runtime::testing::TestSignature(signer, message.to_vec()),
@@ -5936,7 +5940,7 @@ fn a_signed_batch_lands_every_leaf_like_a_single_submission() {
             .collect();
         let messages: Vec<[u8; 32]> = leaves
             .iter()
-            .map(|leaf| crate::batch_leaf_message(&genesis_hash(), &leaf.commitment))
+            .map(|leaf| crate::batch_leaf_message(14, &genesis_hash(), &leaf.commitment))
             .collect();
         assert_ok!(FlPow::submit_commitment_batch(
             RuntimeOrigin::signed(leader),
@@ -6029,9 +6033,20 @@ fn a_batch_leaf_must_carry_its_own_workers_signature_over_the_exact_commitment()
             crate::Error::<Test>::InvalidLeafSignature,
         );
 
+        let commitment = batch_commitment(victim, shard);
+        let obsolete = crate::batch_leaf_message(13, &genesis_hash(), &commitment);
+        let stale = crate::SignedLeafData {
+            commitment,
+            signature: sp_runtime::testing::TestSignature(victim, obsolete.to_vec()),
+        };
+        assert_noop!(
+            FlPow::submit_commitment_batch(RuntimeOrigin::signed(leader), 0, 1, batch(vec![stale])),
+            crate::Error::<Test>::InvalidLeafSignature,
+        );
+
         // A signature made for another chain (other genesis hash).
         let commitment = batch_commitment(victim, shard);
-        let foreign = crate::batch_leaf_message(&[0xee; 32], &commitment);
+        let foreign = crate::batch_leaf_message(14, &[0xee; 32], &commitment);
         let replayed = crate::SignedLeafData {
             commitment,
             signature: sp_runtime::testing::TestSignature(victim, foreign.to_vec()),
@@ -6260,12 +6275,150 @@ fn batch_leaf_digest_is_bound_to_genesis_and_every_field() {
         dp_policy: None,
         transcript_meta: None,
     };
-    let base = crate::batch_leaf_message(&[1u8; 32], &commitment);
-    assert_ne!(base, crate::batch_leaf_message(&[2u8; 32], &commitment));
+    let base = crate::batch_leaf_message(14, &[1u8; 32], &commitment);
+    assert_ne!(base, crate::batch_leaf_message(14, &[2u8; 32], &commitment));
     let mut changed = commitment.clone();
     changed.update_root[0] ^= 1;
-    assert_ne!(base, crate::batch_leaf_message(&[1u8; 32], &changed));
+    assert_ne!(base, crate::batch_leaf_message(14, &[1u8; 32], &changed));
     let mut changed = commitment;
     changed.shard_index += 1;
-    assert_ne!(base, crate::batch_leaf_message(&[1u8; 32], &changed));
+    assert_ne!(base, crate::batch_leaf_message(14, &[1u8; 32], &changed));
+}
+
+#[test]
+fn damaged_queue_never_skips_or_redraws() {
+    new_test_ext().execute_with(|| {
+        System::set_block_number(1);
+        assert_ok!(FlPow::queue_audit_selection(3, queue_selection_entry(0, 1)));
+        crate::AuditSelectionCursor::<Test>::put((3u64, 0u32));
+        System::set_block_number(4);
+        let _ = FlPow::drain_audit_selections(4, frame_support::weights::Weight::MAX);
+        assert_eq!(crate::AuditSelectionCursor::<Test>::get(), Some((3, 0)));
+        assert!(!crate::AuditSelectionEntropy::<Test>::contains_key(3));
+        assert!(crate::AuditSelectionQueue::<Test>::contains_key(3, 0));
+        crate::AuditSelectionEntropy::<Test>::insert(3, [7u8; 32]);
+        crate::AuditSelectionQueue::<Test>::remove(3, 0);
+        let _ = FlPow::drain_audit_selections(4, frame_support::weights::Weight::MAX);
+        assert_eq!(crate::AuditSelectionCursor::<Test>::get(), Some((3, 0)));
+        assert_eq!(crate::AuditSelectionQueueLen::<Test>::get(3), 1);
+    });
+}
+
+#[test]
+fn production_v2_batch_matches_python_scale_and_sr25519_vector() {
+    use codec::Decode;
+    use sp_runtime::{AccountId32, MultiSignature, traits::Verify};
+    // Independent Python encoder. Lines are preimage, digest, signature,
+    // and call arguments (without pallet and call indices).
+    let vector: Vec<Vec<u8>> = include_str!("../../../../protocol/batch-leaf-v1.hex")
+        .lines()
+        .map(|s| {
+            (0..s.len())
+                .step_by(2)
+                .map(|i| u8::from_str_radix(&s[i..i + 2], 16).unwrap())
+                .collect()
+        })
+        .collect();
+    let account = AccountId32::new(
+        sr25519::Pair::from_seed(&core::array::from_fn(|i| i as u8))
+            .public()
+            .0,
+    );
+    let commitment = GradientCommitmentData {
+        worker: account.clone(),
+        task_id: 42,
+        shard_index: 2,
+        epoch: 7,
+        num_samples: 32,
+        num_steps: 50,
+        dp_sigma_quantized: 1_000_000,
+        dp_noise_commitment: [1; 32],
+        vrf_output: Default::default(),
+        submitted_at: 0,
+        model_hash: [2; 32],
+        verification_profile: VerificationProfile::V2Sketch,
+        update_root: [3; 32],
+        masked_payload_hash: [4; 32],
+        params_id: [5; 32],
+        vector_meta: Some(VectorCommitmentMetaData {
+            vector_len: 1024,
+            chunk_count: 4,
+            quantization_version: 1,
+            payload_root: Some([6; 32]),
+        }),
+        dp_policy: Some(crate::DpPolicyData {
+            sample_rate_milli: 100,
+            clip_norm_quantized: 1_000_000,
+            accountant_id: 1,
+        }),
+        transcript_meta: Some(crate::TrainingTranscriptMetaData {
+            training_commitment: [7; 32],
+            transcript_root: [8; 32],
+            num_leaves: 50,
+            scale_log2: 16,
+        }),
+    };
+    let genesis = [0xabu8; 32];
+    let preimage = (
+        b"FLCHAIN-BATCH-LEAF-V1".as_slice(),
+        14u32,
+        genesis.as_slice(),
+        &commitment,
+    )
+        .encode();
+    assert_eq!(preimage, vector[0]);
+    let digest = crate::batch_leaf_message(14, &genesis, &commitment);
+    assert_eq!(digest.as_slice(), vector[1].as_slice());
+    assert_ne!(digest, sp_io::hashing::blake2_256(&preimage.encode()));
+    let signature = MultiSignature::decode(&mut &vector[2][..]).unwrap();
+    assert!(signature.verify(&digest[..], &account));
+    assert!(!signature.verify(
+        &crate::batch_leaf_message(13, &genesis, &commitment)[..],
+        &account
+    ));
+    let leaf = crate::SignedLeafData {
+        commitment,
+        signature,
+    };
+    assert_eq!((42u64, 7u32, vec![leaf]).encode(), vector[3]);
+}
+
+#[test]
+fn unselected_batch_leaf_can_receive_one_anomaly_audit() {
+    new_test_ext().execute_with(|| {
+        System::set_block_number(3);
+        let assignments = setup_batch_task(&[1, 2, 3, 4]);
+        let (worker, shard) = assignments[0];
+        let mut commitment = batch_commitment(worker, shard);
+        commitment.transcript_meta = Some(valid_transcript_meta(commitment.num_steps));
+        let leaf = sign_leaf(worker, commitment);
+        assert_ok!(FlPow::submit_commitment_batch(
+            RuntimeOrigin::signed(worker),
+            0,
+            1,
+            batch(vec![leaf])
+        ));
+        let first = FlPow::queued_audit_selections(4).remove(0);
+        let entropy = (0..=u8::MAX)
+            .map(|b| [b; 32])
+            .find(|bytes| !FlPow::audit_selection_draw(&first, bytes).2)
+            .unwrap();
+        System::set_block_number(4);
+        crate::AuditSelectionEntropy::<Test>::insert(4, entropy);
+        let _ = <FlPow as Hooks<u64>>::on_initialize(4);
+        assert!(FlPow::pending_audits(0).is_empty());
+        assert_ok!(FlPow::request_anomaly_audit(0, &worker, 1, shard));
+        assert_ok!(FlPow::request_anomaly_audit(0, &worker, 1, shard));
+        let queued = FlPow::queued_audit_selections(5);
+        assert_eq!(queued.len(), 1);
+        assert_eq!(queued[0].vrf_pre_output, [0u8; 32]);
+        assert_eq!(queued[0].submitted_at, 4);
+        assert_eq!(queued[0].worker, worker);
+        let mut other = queued[0].clone();
+        other.worker = assignments[1].0;
+        assert_ne!(
+            crate::derive_delayed_audit_output(&other, &entropy),
+            crate::derive_delayed_audit_output(&queued[0], &entropy)
+        );
+    });
 }

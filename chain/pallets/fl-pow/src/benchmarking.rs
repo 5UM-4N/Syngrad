@@ -498,7 +498,11 @@ mod benchmarks {
             .take(b as usize)
             .map(|who| {
                 let commitment = batch_leaf_commitment::<T>(who.clone());
-                let message = crate::batch_leaf_message(genesis.as_ref(), &commitment);
+                let message = crate::batch_leaf_message(
+                    T::BatchProtocolVersion::get(),
+                    genesis.as_ref(),
+                    &commitment,
+                );
                 SignedLeafData {
                     commitment,
                     signature: <T as Config>::BenchmarkHelper::sign(who, &message),
@@ -815,7 +819,8 @@ mod benchmarks {
 
         #[block]
         {
-            flchain_task_registry::Pallet::<T>::refresh_verifier_fingerprint_index(&who, &previous);
+            flchain_task_registry::Pallet::<T>::refresh_verifier_fingerprint_index(&who, &previous)
+                .expect("benchmark registry fits its configured bound");
         }
 
         assert_eq!(

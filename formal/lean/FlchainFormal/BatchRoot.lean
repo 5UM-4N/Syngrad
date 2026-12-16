@@ -371,36 +371,29 @@ theorem bond_covers (st : BondState) (k : Nat) (hk : k ≤ st.openLeaves) (h : C
     k * st.slash ≤ st.bond :=
   Nat.le_trans (Nat.mul_le_mul_right _ hk) h
 
-/-! ## 6. Measured figures (spec 57)
+/-! ## 6. Conditional ordinary-call budget (spec 57)
 
-Arithmetic only: the inputs are the measured benchmark figures in tenths of a
-microsecond (3x compute margin, 25 us per read, 100 us per write), not facts
-proved about the chain. The theorems check that the stated per-block and
-per-round figures follow from those inputs. -/
-
-/-- One batch leaf as charged: 3 x 245 us compute, 15 reads, 15 writes. -/
+Tenths of a microsecond. Assume full batches, 25% sampling, determinate
+uncontested votes, and no other normal traffic. Initialization has a separate
+budget. This arithmetic excludes network latency, packing, other phases and
+contention. There is no claim of observed end-to-end throughput. -/
 def leafTenths : Nat := 3 * 2450 + 15 * 250 + 15 * 1000
-/-- Batch fixed cost as charged: 3 x 250 us compute, 29 reads, 17 writes. -/
 def batchFixedTenths : Nat := 3 * 2500 + 29 * 250 + 17 * 1000
-/-- A full batch of 32 leaves spreads the fixed cost over 32 commitments. -/
-def batchLeafTenths : Nat := leafTenths + batchFixedTenths / 32
-/-- Shares every commitment pays whichever path submitted it: the audit queue
-(2.05 ms) and the audit votes at the 25 % rate (2.73 ms). -/
-def queueTenths : Nat := 20500
 def votesTenths : Nat := 27300
-def batchPerCommit : Nat := batchLeafTenths + queueTenths + votesTenths
-/-- Single path with the fingerprint index: submit 6.33 ms. -/
-def singlePerCommit : Nat := 63300 + queueTenths + votesTenths
-def blockTenths : Nat := 10000000
+def terminalTenths : Nat := (168 * (250 + 1000) + 3000) / 4
+/-- Keep 32 times the per-commitment weight to avoid rounding. -/
+def batchCost32 : Nat := 32 * (leafTenths + votesTenths + terminalTenths) + batchFixedTenths
+def singleCost32 : Nat := 32 * (63250 + votesTenths + terminalTenths)
+def normal32 : Nat := 32 * 7500000
 
-theorem batch_leaf_ms : batchLeafTenths = 27092 := by decide
-theorem batch_per_block : blockTenths / batchPerCommit = 133 := by decide
-theorem single_per_block : blockTenths / singlePerCommit = 90 := by decide
-/-- Batching is at least 1.48x the single path per block of weight. -/
-theorem batch_speedup_ge_1_48 : batchPerCommit * 148 ≤ singlePerCommit * 100 := by decide
-/-- A 24,975-commitment round fits in 188 blocks (about 9.4 min at 3 s blocks). -/
-theorem batch_round_blocks : 24975 ≤ 188 * (blockTenths / batchPerCommit) ∧
-    ¬ (24975 ≤ 187 * (blockTenths / batchPerCommit)) := by decide
+theorem terminal_share : terminalTenths = 53250 := by decide
+theorem batch_per_block : normal32 / batchCost32 = 69 := by decide
+theorem single_per_block : normal32 / singleCost32 = 52 := by decide
+theorem batch_speedup_bounds : batchCost32 * 133 ≤ singleCost32 * 100 ∧
+    singleCost32 * 100 < batchCost32 * 134 := by decide
+theorem ordinary_work_blocks :
+    358 * normal32 < 24975 * batchCost32 ∧ 24975 * batchCost32 ≤ 359 * normal32 := by decide
+theorem earliest_uncontested_seconds : (5 + 200 + 600) * 3 = (2415 : Nat) := by decide
 
 end FlchainFormal.BatchRoot
 
@@ -414,4 +407,4 @@ end FlchainFormal.BatchRoot
 #print axioms FlchainFormal.BatchRoot.draw_inputs_distinct
 #print axioms FlchainFormal.BatchRoot.selected_le
 #print axioms FlchainFormal.BatchRoot.bond_invariant
-#print axioms FlchainFormal.BatchRoot.batch_speedup_ge_1_48
+#print axioms FlchainFormal.BatchRoot.batch_speedup_bounds

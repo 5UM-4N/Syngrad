@@ -181,7 +181,7 @@ pub const VERSION: RuntimeVersion = RuntimeVersion {
     // 54: FL_PROTOCOL_VERSION 13 (unchanged). On-chain reward kill switch (ADR 0088):
     // ComputeGovernance.RewardsHalted, HaltRewards/ResumeRewards actions;
     // upgrading from <54 halts rewards until governance explicitly resumes them.
-    // 57: FL_PROTOCOL_VERSION 13 (unchanged). FlPow.submit_commitment_batch
+    // 57: FL_PROTOCOL_VERSION 14. FlPow.submit_commitment_batch
     // (call 21, ADR 0094): worker-signed commitments submitted in batches.
     spec_version: 57,
     impl_version: 1,
@@ -244,7 +244,9 @@ pub const VERSION: RuntimeVersion = RuntimeVersion {
 /// must refuse each other on the evidence plane.
 /// Protocol 11 adds genesis-bound worker signatures to vector preparation
 /// (ADR 0061). Payload, threshold and receipt subprotocols stay at version 8.
-pub const FL_PROTOCOL_VERSION: u32 = 13;
+/// Protocol 14 introduces a versioned batch-leaf signature domain (ADR 0094).
+/// The existing single-submit VRF and receipt subprotocols are unchanged.
+pub const FL_PROTOCOL_VERSION: u32 = 14;
 
 /// A one-block post-settlement boundary keeps reward settlement and maturity
 /// independently observable. Audit/challenge finality is enforced before
@@ -953,7 +955,17 @@ impl pallet_fl_pow::EmptyEpochCleanup for AggregationEmptyEpochCleanup {
     }
 }
 
+/// Only the signature scheme measured by the batch benchmark is admitted.
+pub struct BatchSignatureFilter;
+impl frame_support::traits::Contains<MultiSignature> for BatchSignatureFilter {
+    fn contains(signature: &MultiSignature) -> bool {
+        matches!(signature, MultiSignature::Sr25519(_))
+    }
+}
+
 impl pallet_fl_pow::Config for Runtime {
+    type BatchProtocolVersion = ConstU32<FL_PROTOCOL_VERSION>;
+    type LeafSignatureFilter = BatchSignatureFilter;
     type EmptyEpochCleanup = AggregationEmptyEpochCleanup;
     type MaxVerifiedCommitmentsPerTask = ConstU32<64>;
     type MinTrainSteps = ConstU32<50>;
@@ -2598,7 +2610,8 @@ mod weight_budget_tests {
         let committee = FlPowW::audit_queue_base()
             .saturating_add(FlPowW::audit_queue_pin())
             .saturating_add(FlPowW::audit_queue_step())
-            .saturating_add(FlPowW::resolve_audit_selection(true));
+            .saturating_add(FlPowW::resolve_audit_selection(true))
+            .saturating_add(FlPowW::bootstrap_committee());
         assert!(committee.all_lte(budget));
         // At least ten committee draws per block from the hook alone.
         assert!(budget.ref_time() / committee.ref_time() >= 10);

@@ -1,15 +1,13 @@
 # ADR 0094: Worker-signed commitment batches
 
-Status: proposed (runtime spec 57)
+Status: proposed (runtime spec 57, FL protocol 14)
 
 ## Context
 
-With storage priced (spec 55, ADR 0092) and the verifier fingerprint index
-(spec 56, ADR 0093), one commitment costs about 11.1 ms of block weight end
-to end: about 6.3 ms to submit, about 2.05 ms as its share of the audit
-queue, and about 2.73 ms as its share of the audit votes at the 25 % audit
-rate. A block holds about 90 commitments and a 24,975-commitment round
-takes about 280 blocks (about 14 min).
+ADR 0092 prices storage and ADR 0093 indexes the verifier pool. Submission
+alone costs about 6.325 ms. The ordinary class also pays for votes and
+finalizing provisional verdicts. Queue draining runs under a separate hook
+budget. See the conditional cost comparison below.
 
 Most of the submission cost does not depend on the commitment. Every
 `submit_commitment` reads the task, its assignments, its flags, the parent
@@ -25,9 +23,12 @@ list and the range. It also verifies one sr25519 VRF proof (charged at
 * The sender (the leader) must be a worker assigned to the task. It cannot
   change a leaf: each leaf carries its own worker's signature over
   `batch_leaf_message`, the blake2_256 digest of
-  `("FLCHAIN-BATCH-LEAF-V1", genesis_hash, commitment)`. The signature type
-  is the runtime's `MultiSignature`, checked against the leaf's worker
-  account.
+  one SCALE tuple `(domain: &[u8], protocol: u32, genesis: &[u8], commitment)`.
+  Domain is ASCII `FLCHAIN-BATCH-LEAF-V1`, protocol 14 little-endian.
+  Both slices have compact byte lengths. No outer length is accepted.
+  Verify the digest directly against the named account. Accept only the
+  benchmarked `MultiSignature::Sr25519` variant. Other schemes need weights
+  and a protocol review. The single VRF format remains unchanged.
 * Each leaf must name the batch's task and epoch, and must leave
   `submitted_at` at 0 and `vrf_output` at its default (the chain sets the
   first and the second is not used on this path).
@@ -111,37 +112,48 @@ required, `VerifiedCommitments` prefilled to its bound:
 | Measured | 206-233 us + 221-239 us per leaf | 29 + 15 b | 16 + 15 b | 19.9 KB + 406 B per leaf |
 | Charged | 3 x (250 us + 245 us per leaf) | 29 + 15 b | 17 + 15 b | 32 KiB + 2 KiB per leaf |
 
-A full 32-leaf batch is charged about 86.7 ms, about 2.71 ms per leaf
-against about 6.33 ms for `submit_commitment`. End to end, with the audit
-queue and vote shares unchanged, a batched commitment costs about 7.5 ms
-instead of about 11.1 ms: about 133 commitments per block instead of
-about 90 (1.48x), and a 24,975-commitment round takes about 188 blocks
-(about 9.4 min) instead of about 280 (about 14 min).
+The table records the original sr25519 benchmark. Re-run the versioned
+call on release hardware before treating it as a final measurement.
+At these prices, submission costs 2.610 + 3.175/b ms per leaf with b leaves,
+or 3.245 ms for five and 2.709 ms for 32. A five-person shard alone cannot
+supply a full batch. Collect across shards within one task and epoch.
 
-The improvement study's scratch batch measured 2.2x. It skipped the
-per-leaf dedup, collateral, queue entry, DP charge and reward observer that
-the real call keeps; 1.48x is the figure for the call as written.
+Assume 25% audits, all determinate and uncontested. Add 2.730 ms of voting
+and 5.325 ms of terminal cleanup per commitment (ADR 0092). At 750 ms of
+normal calls per block, 14.380 ms single and 10.764 ms batched imply about
+52.2 and 69.7 commitments per block (1.34×). For 24,975 commitments that is
+about 24 and 18 minutes of ordinary work at three seconds per block.
+Initialization, packing, other calls and traffic impose further constraints.
+The 805-block minimum to uncontested finality overlaps other submissions.
+Earlier 133/block and 9.4 minute estimates omitted cleanup and used the
+whole block. The scratch 2.2× path also omitted per-leaf accounting.
 
 ## Consequences
 
-* Clients that do not batch are unaffected; the single path behaves as
-  before. No existing call, event, error or storage layout changes. New
-  call 21, new errors `EmptyCommitmentBatch`, `InvalidLeafSignature`,
-  `BatchLeafMismatch`, `BatchLeaderNotAssigned`, new event
-  `CommitmentBatchSubmitted`, new constant `MaxBatchLeaves`.
-* The Python client accepts spec 57 only. It does not build batches yet.
+* New call 21, errors `EmptyCommitmentBatch`, `InvalidLeafSignature`,
+  `BatchLeafMismatch`, `BatchLeaderNotAssigned`, event
+  `CommitmentBatchSubmitted` and constant `MaxBatchLeaves`. No new storage.
+* A new signing domain requires FL 14 under repository invariant 9. Upgrade
+  clients together even when only using singles. Drain live rounds, open
+  challenges and old intents or reset the testnet. Never reuse a cached
+  signature across protocol changes. See COMPAT for the receipt boundary.
+* The worker uses its existing journal before any relay. The optional
+  `SubstrateRPCClient(batch_relay=...)` callback receives a signed leaf,
+  returns an inclusion reference or None and must bound its own transport
+  time. A leader calls `submit_commitment_batch(leaves)`. Workers require
+  matching finalized business bytes before upload. A lost response or
+  omission triggers reconciliation, then only that worker can use the
+  existing single VRF path. Retry the same update and privacy spend.
+* Delayed selection uses the signed leaf digest. A subsequent anomaly audit
+  uses the stored zero pre-output plus account, task, epoch, shard, request
+  block and fresh delayed entropy. The first selection is never replayed.
 
 ## Follow-ups
 
-* Client support: workers sign leaves and hand them to a leader; the
-  leader posts them and falls back to single submission for any worker
-  whose leaf it could not post.
-* A standing bond per worker in place of per-commitment collateral removes
-  one reserve and two writes per leaf (`BatchRoot.lean` section 5 proves
-  the bound it needs).
-* One queue entry per batch instead of one per leaf, and merged audit
-  votes, attack the remaining shares (queue and votes are now about two
-  thirds of a batched commitment's cost).
+* Deploy a bounded authenticated relay transport and test cross-host
+  collection, restart, reorg, rejection and races on the dev chain.
+* Measure terminal cleanup and price safe refunds before optimizing queues
+  or aggregating votes. A standing bond needs independent liability tests.
 
 ## Alternatives rejected
 

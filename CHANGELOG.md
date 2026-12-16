@@ -6,7 +6,7 @@ Version tags use the `vX.Y.Z` format.
 
 ## [Unreleased]
 
-### Runtime spec 57: worker-signed commitment batches (ADR 0094)
+### Runtime spec 57 / FL 14: worker-signed commitment batches (ADR 0094)
 
 - Add `FlPow.submit_commitment_batch` (call 21): a worker assigned to the
   task posts up to 32 commitments of other workers in one call. Each leaf
@@ -17,11 +17,13 @@ Version tags use the `vX.Y.Z` format.
   audit queue and reward observer as `submit_commitment`, which now shares
   those helpers. The call is all or nothing.
 - A full batch is charged about 2.71 ms per commitment against about 6.33 ms
-  for a single submission. End to end a block carries about 133 commitments
-  instead of about 90, and a 24,975-commitment round takes about 9.4 min
-  instead of about 14 min.
-- New Lean file `formal/lean/FlchainFormal/BatchRoot.lean` (22 theorems).
-- The Python client requires spec 57. It does not build batches yet.
+  for a single submission. With voting and uncontested terminal cleanup the
+  normal-class projection is about 69.7 vs 52.2 per block before overhead.
+- Bind sr25519 batch leaves to FL 14 in one SCALE tuple. Add a shared V2
+  vector and the conditional cost model in `BatchRoot.lean`.
+- The spec 57 client can sign, relay and batch leaves, verify finalized
+  commitment bytes and fall back to single submissions. Relay transport is
+  opt-in. Drain live contexts before upgrading.
 
 ### Runtime spec 56: verifier fingerprint index for committee draws (ADR 0093)
 
@@ -39,14 +41,16 @@ Version tags use the `vX.Y.Z` format.
   pooled verifier. A verifier slash now also pays for leaving the index, so
   the worst-case declared `close_audit_vote` rises from about 44 ms to about
   83 ms (still refunded) and `close_audit_challenge` from about 58 ms to
-  about 137 ms. End to end a block carries about 90 commitments instead of
-  about 73.
+  about 137 ms. Bootstrap draws keep their additional allowance. An index
+  overflow rolls back the dispatch instead of dropping a member.
 - New Lean file `formal/lean/FlchainFormal/VerifierIndex.lean`.
 - The Python client requires spec 56. No call, event or client-read storage
   changed.
 
 ### Runtime spec 55: measured weights and no per-block commitment cap (ADR 0092)
 
+- Meter bootstrap liability registration and bounded retries for rejected
+  anomaly requests. Halt on missing FIFO data or pinned entropy.
 - Price storage access: `DbWeight` is now `RocksDbWeight` (25 us per read,
   100 us per write) instead of `()`, which charged every read and write as
   free.

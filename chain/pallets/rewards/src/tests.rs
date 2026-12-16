@@ -125,6 +125,8 @@ impl pallet_fl_pow::Config for Test {
     type MissedAuditRevealSlashBps = ConstU32<1_000>;
     type MaxVerifiedCommitmentsPerTask = ConstU32<16>;
     // spec 57: commitment batches (ADR 0094); not used by these tests.
+    type BatchProtocolVersion = ConstU32<14>;
+    type LeafSignatureFilter = frame_support::traits::Everything;
     type MaxBatchLeaves = ConstU32<8>;
     type LeafSignature = sp_runtime::testing::TestSignature;
     type MinTrainSteps = ConstU32<50>;

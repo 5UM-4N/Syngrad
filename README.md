@@ -181,7 +181,7 @@ worker-chosen scalar and nothing in production verified it after spec 40.
 | Capability | Value |
 |---|---:|
 | Runtime `spec_version` | `57` |
-| FL protocol version | `13` |
+| FL protocol version | `14` |
 | Consensus | `aura, grandpa` |
 | Validator source | `dpos-session` |
 | Audit probability (bps) | `2500` |
