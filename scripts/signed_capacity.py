@@ -1,4 +1,4 @@
-"""Exercise signed admission and audit settlement on an isolated spec 58 node.
+"""Exercise signed admission and audit settlement on an isolated spec 59 node.
 
 This fixture owns a fresh loopback-only development node. It never accepts
 an RPC endpoint, imports live identities, or turns rewards on. A transaction
@@ -889,7 +889,7 @@ def provenance(binary, base):
     check_gates(base, head)
     version = base._substrate.rpc_request("state_getRuntimeVersion", [head])["result"]
     fl, genesis = base._batch_context()
-    require(version["specVersion"] == 58 and fl == 14, "expected spec 58 / FL 14")
+    require(version["specVersion"] == 59 and fl == 14, "expected spec 59 / FL 14")
     policy_id = storage(base._substrate, head, "FlPow", "DefaultAuditPolicy")
     policy = storage(base._substrate, head, "FlPow", "AuditPolicies", policy_id)
     profile = fingerprint(MODEL)
@@ -1359,7 +1359,7 @@ def main():
         "--node",
         type=Path,
         required=True,
-        help="Trusted local Linux release node for spec 58",
+        help="Trusted local Linux release node for spec 59",
     )
     parser.add_argument("--workers", type=int, choices=(5, 80, 160, 320), required=True)
     parser.add_argument(

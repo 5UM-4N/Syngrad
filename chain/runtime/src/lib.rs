@@ -185,7 +185,9 @@ pub const VERSION: RuntimeVersion = RuntimeVersion {
     // (call 21, ADR 0094): worker-signed commitments submitted in batches.
     // 58: FL 14 unchanged. Five-worker shards, bounded assignment pages,
     // and epoch-paged verified commitments (ADR 0095).
-    spec_version: 58,
+    // 59: retain per-account shard occupancy across tasks and epochs
+    // (ADR 0096). No wire, signature, proof, or receipt changes. FL stays 14.
+    spec_version: 59,
     impl_version: 1,
     apis: RUNTIME_API_VERSIONS,
     transaction_version: 2,
@@ -665,12 +667,8 @@ impl pallet_task_registry::Config for Runtime {
     // DEPRECATED (M2): rotation moved to the aggregation pallet's
     // PhaseTimeoutBlocks; kept only for Config source-compatibility.
     type RoundLeaderTimeoutBlocks = ConstU32<40>;
-    // LOW-7 (deferred): task-registry extrinsics carry HARDCODED weights
-    // (`#[pallet::weight(Weight::from_parts(...))]`), and no `WeightInfo`
-    // is wired here. This is a benchmark/weight-accuracy debt, not a
-    // functional gap — the fixed budgets are large enough to be safe but
-    // over-charge heavy calls. A dedicated benchmark pass should generate
-    // `pallet_task_registry::weights::SubstrateWeight` and wire it here.
+    // The scheduler, global occupancy and completion paths share
+    // SubstrateWeight with the mandatory epoch observer (ADR 0096).
 }
 
 /// M3 adapter: the aggregation pallet's view of fl-pow's verified V2
@@ -1819,7 +1817,7 @@ mod tests {
     }
 
     #[test]
-    fn full_scheduler_page_fits_eighty_slots_with_320_registered_workers() {
+    fn full_queue_uses_320_distinct_slots_and_resumes_after_drain() {
         new_test_ext().execute_with(|| {
             fund(&account(9), 1_000_000);
             for i in 0..=320u32 {
@@ -1848,7 +1846,7 @@ mod tests {
                     ));
                 }
             }
-            for _ in 0..9 {
+            for _ in 0..64 {
                 assert_ok!(TaskRegistry::create_task(
                     RuntimeOrigin::signed(account(9)),
                     CreateTaskParams {
@@ -1880,27 +1878,20 @@ mod tests {
                     max_tasks: u32::MAX,
                 },
             );
-            std::println!(
-                "full scheduler page charge: {:?}",
-                call.get_dispatch_info().call_weight
-            );
-            let started = std::time::Instant::now();
+            assert!(call.get_dispatch_info().call_weight.ref_time() > 0);
             assert_ok!(TaskRegistry::auto_assign_epoch_tasks(
                 RuntimeOrigin::signed(account(9)),
                 1,
                 u32::MAX
             ));
-            println!(
-                "native test externalities, 320 workers x 8 tasks x 80 placements: {:?}",
-                started.elapsed()
-            );
-            assert_eq!(TaskRegistry::pending_tasks_by_epoch(1).as_slice(), &[8]);
-            assert_ok!(TaskRegistry::auto_assign_epoch_tasks(
-                RuntimeOrigin::signed(account(9)),
-                1,
-                1
-            ));
-            for task in 0..9 {
+            // Only four 16 × 5 tasks fit. Blocked entries rotate, even
+            // when a second page has no available worker at all.
+            assert_eq!(TaskRegistry::pending_tasks_by_epoch(1).len(), 60);
+            assert_eq!(TaskRegistry::pending_tasks_by_epoch(1)[0], 8);
+            assert_eq!(TaskRegistry::auto_assign_pending_tasks_bounded(1, 8), 0);
+            assert_eq!(TaskRegistry::pending_tasks_by_epoch(1)[0], 16);
+            let mut workers = std::collections::BTreeSet::new();
+            for task in 0..4 {
                 let rows = TaskRegistry::task_assignments(task);
                 assert_eq!(rows.len(), 80);
                 assert_eq!(
@@ -1913,6 +1904,38 @@ mod tests {
                 for shard in 0..16 {
                     assert_eq!(rows.iter().filter(|a| a.shard_index == shard).count(), 5);
                 }
+                for row in rows {
+                    assert_eq!(TaskRegistry::worker_assigned_shards(&row.worker_id), 1);
+                    assert!(workers.insert(row.worker_id));
+                }
+            }
+            assert_eq!(workers.len(), 320);
+            for task in 4..64 {
+                assert!(TaskRegistry::task_assignments(task).is_empty());
+            }
+            let creator = RuntimeOrigin::signed(account(9));
+            assert_ok!(TaskRegistry::request_task_completion(creator.clone(), 0));
+            let ready = TaskRegistry::task_completion_request(0)
+                .unwrap()
+                .complete_after;
+            assert_noop!(
+                TaskRegistry::assign_task(creator.clone(), 4),
+                flchain_task_registry::Error::<Runtime>::NotEnoughWorkers
+            );
+            System::set_block_number(ready);
+            assert_ok!(TaskRegistry::complete_task(
+                RuntimeOrigin::signed(account(8)),
+                0
+            ));
+            assert_eq!(
+                flchain_task_registry::WorkerAssignedShards::<Runtime>::iter().count(),
+                240
+            );
+            assert_eq!(TaskRegistry::auto_assign_pending_tasks_bounded(1, 8), 1);
+            assert_eq!(TaskRegistry::task_assignments(16).len(), 80);
+            assert_eq!(TaskRegistry::pending_tasks_by_epoch(1).len(), 59);
+            for who in workers {
+                assert_eq!(TaskRegistry::worker_assigned_shards(who), 1);
             }
         });
     }
@@ -2683,6 +2706,53 @@ mod weight_budget_tests {
 
     fn ms(weight: Weight) -> u64 {
         weight.ref_time() / 1_000_000_000
+    }
+
+    #[test]
+    fn global_capacity_charges_bound_db_proof_and_hook_work() {
+        use frame_support::dispatch::GetDispatchInfo;
+        use pallet_task_registry::WeightInfo as _;
+        type W = pallet_task_registry::weights::SubstrateWeight<Runtime>;
+        let db = <Runtime as frame_system::Config>::DbWeight::get();
+        let page = |max_tasks| {
+            RuntimeCall::TaskRegistry(pallet_task_registry::Call::auto_assign_epoch_tasks {
+                epoch: 1,
+                max_tasks,
+            })
+            .get_dispatch_info()
+            .call_weight
+        };
+        let full = page(8);
+        let one = page(1);
+        assert_eq!(full, page(u32::MAX));
+        assert_eq!(one, page(0));
+        let direct =
+            RuntimeCall::TaskRegistry(pallet_task_registry::Call::assign_task { task_id: 0 })
+                .get_dispatch_info()
+                .call_weight;
+        let migration = W::migrate_assignments(2, 80);
+        let completion = W::complete_task(80);
+        for (charge, reads, writes, keys) in [
+            (full, 3 * 320 + 6 * 8, 8 * (80 + 5) + 1, 3 * 320),
+            (one, 3 * 320 + 6, 80 + 5, 3 * 320),
+            (direct, 3 * 320 + 6, 80 + 5, 3 * 320),
+            (migration, 160 + 6, 160 + 2, 160),
+            (completion, 80 + 13, 80 + 13, 80),
+        ] {
+            assert!(charge.ref_time() > db.reads_writes(reads, writes).ref_time());
+            assert!(charge.proof_size() >= keys * 4096);
+            assert!(charge.all_lte(max_extrinsic()));
+        }
+        assert!(one.ref_time() < full.ref_time());
+        // Two hooks can run in the upgrade block. Charge each page even
+        // if no later extrinsic is able to schedule a task in that block.
+        let both = migration
+            .saturating_mul(2)
+            .saturating_add(one.saturating_mul(2));
+        assert!(both.all_lte(max_extrinsic()));
+        std::println!(
+            "manual={direct:?} page={full:?} single={one:?} release={completion:?} migration={migration:?}"
+        );
     }
 
     #[test]

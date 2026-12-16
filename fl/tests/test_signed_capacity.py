@@ -375,7 +375,7 @@ def test_provenance_observes_runtime_threads_without_changing_them(
     binary = tmp_path / "node"
     binary.write_bytes(b"test-only")
     chain = Mock()
-    chain.rpc_request.return_value = {"result": {"specVersion": 58}}
+    chain.rpc_request.return_value = {"result": {"specVersion": 59}}
     base = Mock(_substrate=chain)
     base._batch_context.return_value = (14, bytes(32))
     fp = b"p" * 32

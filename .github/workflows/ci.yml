@@ -197,7 +197,8 @@ jobs:
           cargo test --workspace
           # Print native timing and the dispatch charge separately. A native
           # test is a regression probe, not a substitute for Wasm calibration.
-          cargo test -p flchain-runtime full_scheduler_page -- --nocapture
+          cargo test -p flchain-runtime global_capacity_charges -- --nocapture
+          cargo test -p flchain-runtime full_queue_uses_320 -- --nocapture
         env: { SKIP_WASM_BUILD: "1" }
 
       - name: cargo test (runtime-benchmarks — exercises pallet benchmarks)

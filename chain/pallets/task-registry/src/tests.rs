@@ -1,3 +1,5 @@
+mod capacity;
+
 use crate as flchain_task_registry;
 
 use std::cell::RefCell;
@@ -181,7 +183,9 @@ pub(crate) fn new_test_ext() -> sp_io::TestExternalities {
     }
     .assimilate_storage(&mut storage)
     .expect("balances genesis");
-    storage.into()
+    let mut ext: sp_io::TestExternalities = storage.into();
+    ext.execute_with(<TaskRegistry as frame_support::traits::OnGenesis>::on_genesis);
+    ext
 }
 
 fn request_and_complete_task(origin: RuntimeOrigin, task_id: crate::TaskId) {
@@ -1166,12 +1170,16 @@ fn blocked_prefix_rotates_and_assignment_can_resume() {
             TaskRegistry::pending_tasks_by_epoch(5).as_slice(),
             &[1, 2, 0]
         );
+        // The smaller tasks need two independent slots on this page.
+        register_single_shard_worker(2);
         assert_eq!(
             TaskRegistry::auto_assign_pending_tasks_bounded(5, u32::MAX),
             2
         );
         assert_eq!(TaskRegistry::pending_tasks_by_epoch(5).as_slice(), &[0]);
-        register_single_shard_worker(2);
+        assert_eq!(TaskRegistry::auto_assign_pending_tasks_bounded(5, 1), 0);
+        request_and_complete_task(RuntimeOrigin::signed(CREATOR), 1);
+        request_and_complete_task(RuntimeOrigin::signed(CREATOR), 2);
         assert_eq!(TaskRegistry::auto_assign_pending_tasks_bounded(5, 1), 1);
         assert!(TaskRegistry::pending_tasks_by_epoch(5).is_empty());
     });
@@ -1348,7 +1356,7 @@ fn epoch_observer_processes_only_one_indexed_task() {
             48,
             2_000,
             9_500,
-            2,
+            3,
         ));
 
         for name in [
@@ -1949,8 +1957,22 @@ fn active_task_count_migration_is_batched_across_blocks() {
             StorageVersion::new(1)
         );
         assert_eq!(TaskRegistry::active_task_count(), 5);
+        assert_noop!(
+            TaskRegistry::create_task(
+                RuntimeOrigin::signed(CREATOR),
+                default_task_params(1),
+                BUDGET
+            ),
+            crate::Error::<Test>::StorageMigrationInProgress
+        );
+        assert!(<TaskRegistry as Hooks<u64>>::on_initialize(3).ref_time() > 0);
         assert_eq!(
-            <TaskRegistry as Hooks<u64>>::on_initialize(3),
+            StorageVersion::get::<TaskRegistry>(),
+            StorageVersion::new(2)
+        );
+        // The mock uses zero database weights. Only the version read remains.
+        assert_eq!(
+            <TaskRegistry as Hooks<u64>>::on_initialize(4),
             Weight::zero()
         );
     });
