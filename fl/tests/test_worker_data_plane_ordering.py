@@ -177,7 +177,7 @@ class _HeldClient(_OrderingClient):
             dropped_worker_ids=[],
         )
 
-    def run(self):
+    def run(self, *, seed_timeout=1.0):
         return _submit_v2_data_plane(
             self,
             worker_id=WORKER_ID,
@@ -186,7 +186,7 @@ class _HeldClient(_OrderingClient):
             shard_index=SHARD_INDEX,
             v2_update=_v2_update(),
             sketch_dim=3,
-            seed_timeout=1.0,
+            seed_timeout=seed_timeout,
             round_watchdog=self.clock,
             on_wait=lambda: self.clock.polls.append(self.clock.now),
         )
@@ -305,3 +305,104 @@ def test_replay_release_without_seed_does_not_renew_or_open(monkeypatch):
     assert client.clock.renewals == [(EPOCH, 1)]
     assert client.clock.now == 2
     assert client.events == ["vector"]
+
+
+def _delayed_release(monkeypatch, *, ready_at=3, released_at=2):
+    client = _HeldClient(monkeypatch, ready_at=ready_at)
+    read = client.get_finalized_receipt_authority
+
+    def authority(*args, **kwargs):
+        if client.clock.now >= released_at:
+            client.changes = {"phase": "OpeningsVerified"}
+            client.pending = False
+        return read(*args, **kwargs)
+
+    client.get_finalized_receipt_authority = authority
+    return client
+
+
+def test_seed_arrives_one_poll_after_confirmed_release_without_reupload(monkeypatch, capsys):
+    client = _delayed_release(monkeypatch)
+    assert client.run().accepted
+    assert client.events == ["vector", "opening", "plan-and-reveal", "anchor"]
+    assert client.clock.renewals == [(EPOCH, 1)]
+    assert client.gate_reads == [
+        (TASK_ID, SHARD_INDEX, f"0x{n:064x}") for n in (2, 3, 4)
+    ]
+    assert 2 in client.clock.polls
+    assert capsys.readouterr().out.count("worker_waiting_for_released_seed") == 1
+
+
+def test_release_cannot_start_a_wait_without_a_preceding_hold(monkeypatch):
+    from flchain_fl.worker import SeedNotReadyTimeout
+
+    client = _delayed_release(monkeypatch, released_at=1)
+    with pytest.raises(SeedNotReadyTimeout):
+        client.run()
+    assert client.events == ["vector"]
+    assert client.clock.renewals == []
+    assert client.clock.now == 1
+
+
+@pytest.mark.parametrize("limit,expected", [(5400, 3), (2.5, 2.5)])
+def test_release_without_seed_stops_at_first_of_two_limits(monkeypatch, limit, expected):
+    from flchain_fl import worker
+
+    monkeypatch.setattr(worker, "_MAX_REPLAY_SEED_WAIT", limit)
+    client = _delayed_release(monkeypatch, ready_at=10)
+    with pytest.raises(worker.SeedNotReadyTimeout):
+        client.run()
+    assert client.events == ["vector"]
+    assert client.clock.renewals == [(EPOCH, 1)]
+    assert client.clock.now == expected
+
+
+@pytest.mark.parametrize("gate", [True, None, 0, "false", ConnectionError("no head")])
+def test_ambiguous_release_does_not_open_or_extend(monkeypatch, gate):
+    from flchain_fl.worker import SeedNotReadyTimeout
+
+    client = _delayed_release(monkeypatch)
+    read = client.get_round_audit_pending
+
+    def checked(*args, **kwargs):
+        if client.clock.now >= 2:
+            client.pending = gate
+        return read(*args, **kwargs)
+
+    client.get_round_audit_pending = checked
+    with pytest.raises(SeedNotReadyTimeout):
+        client.run()
+    assert client.clock.renewals == [(EPOCH, 1)]
+    assert client.clock.now == 2
+    assert client.events == ["vector"]
+
+
+@pytest.mark.parametrize(
+    "changed", [{"attempt": 4}, {"leader": "other"}, {"phase": "Aborted"}, {"task_epoch": EPOCH + 1}]
+)
+def test_ready_seed_needs_original_authority_after_handoff(monkeypatch, changed):
+    from flchain_fl.worker import SeedNotReadyTimeout
+
+    client = _delayed_release(monkeypatch)
+    read = client.get_finalized_receipt_authority
+
+    def authority(*args, **kwargs):
+        state = read(*args, **kwargs)
+        return state | changed if client.clock.now >= 3 else state
+
+    client.get_finalized_receipt_authority = authority
+    with pytest.raises(SeedNotReadyTimeout):
+        client.run()
+    assert client.events == ["vector"]
+    assert client.clock.renewals == [(EPOCH, 1)]
+
+
+def test_normal_sixty_second_watchdog_only_allows_thirty_second_handoff(monkeypatch):
+    from flchain_fl.worker import SeedNotReadyTimeout
+
+    client = _delayed_release(monkeypatch, released_at=100, ready_at=180)
+    with pytest.raises(SeedNotReadyTimeout):
+        client.run(seed_timeout=60.0)
+    assert client.events == ["vector"]
+    assert len(client.clock.renewals) == 1
+    assert client.clock.now - client.clock.renewals[0][1] == pytest.approx(90.0)

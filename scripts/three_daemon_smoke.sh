@@ -796,6 +796,36 @@ PY
   WORKERS=4
 fi
 
+# Keep release diagnostics independent of signature verification so the
+# evidence survives a receipt-count failure. Never print worker log bodies.
+if [[ "${SMOKE_STRICT_DATA:-}" == replay ]]; then
+  "$PYTHON_BIN" - "$LOG_DIR" "$WORKERS" <<'PY'
+import json
+from pathlib import Path
+import sys
+
+for index in range(1, int(sys.argv[2]) + 1):
+    path = Path(sys.argv[1]) / f"worker-smoke-{index}.log"
+    counts = {"holds": 0, "handoffs": 0, "timeouts": 0}
+    for line in path.read_text(encoding="utf-8").splitlines():
+        if not line.startswith("{"):
+            continue
+        try:
+            event = json.loads(line)
+        except ValueError:
+            continue
+        if event.get("epoch") != 2:
+            continue
+        if event.get("event") == "worker_waiting_for_replay":
+            counts["holds"] += 1
+        elif event.get("event") == "worker_waiting_for_released_seed":
+            counts["handoffs"] += 1
+        elif event.get("error_type") == "SeedNotReadyTimeout":
+            counts["timeouts"] += 1
+    print(json.dumps({"event": "replay_seed_wait", "worker": index, **counts}))
+PY
+fi
+
 # 7. Every completed round must leave verifiable protocol-6 completion evidence for
 #    every worker. The streaming variant additionally proves that the M6 path
 #    carried the payload and produced current-protocol transport receipts.
