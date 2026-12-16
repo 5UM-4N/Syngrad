@@ -1833,6 +1833,18 @@ theorem honest_payoff_with_miss_iff (q w π c : Nat) :
   unfold honestPayoffMiss
   omega
 
+/-- Pay compensation only from recovered funds after attribution and appeal.
+    The full-collection lemmas above describe the fully funded case. -/
+def releaseCompensation (attributed : Bool) (collected promised : Nat) : Nat :=
+  if attributed then min collected promised else 0
+
+theorem releaseCompensation_safe (a : Bool) (c p : Nat) :
+    releaseCompensation a c p ≤ c ∧
+    (a = false → releaseCompensation a c p = 0) := by
+  cases a <;> simp [releaseCompensation]
+
+#print axioms releaseCompensation_safe
+
 end FlchainFormal.MoE
 
 section Axioms
