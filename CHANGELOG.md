@@ -8,6 +8,10 @@ Version tags use the `vX.Y.Z` format.
 
 ### Runtime spec 58 / FL 14 — five-worker shard capacity (ADR 0095)
 
+* Fix the Python SDK's batch call encoding for the runtime's single-field
+  `BoundedVec` metadata. Exercise the Rust golden vector and 1, 5, 20 and 32
+  signed leaves against a real node before the default smoke run.
+
 - Schedule five distinct holders per shard with up to 320 registered active
   workers, 80 placements per task and eight matching attempts per call.
   Rotate blocked work and meter the session observer.

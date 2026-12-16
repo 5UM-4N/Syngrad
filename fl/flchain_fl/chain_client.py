@@ -2552,7 +2552,13 @@ class SubstrateRPCClient:
         call = self._substrate.compose_call(
             call_module="FlPow",
             call_function="submit_commitment_batch",
-            call_params={"task_id": task_id, "epoch": epoch, "leaves": leaves},
+            # Metadata exposes BoundedVec<SignedLeaf> as a one-field composite.
+            # This wraps the encoder input, without adding a second SCALE length.
+            call_params={
+                "task_id": task_id,
+                "epoch": epoch,
+                "leaves": _bounded_vec(leaves),
+            },
         )
         return self._submit_call(call, keypair=self._signer)
 

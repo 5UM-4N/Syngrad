@@ -8,6 +8,10 @@ per epoch, eight attempts per crank and 80 placements per task. Python
 supports spec 58 only. No changes to call indices, element encodings,
 wire fields, receipt or signature/proof domains. FL stays at 14. The
 [batch vector](../protocol/batch-leaf-v1.hex) remains authoritative.
+Python supplies the signed leaf list as the single member of the
+metadata's `BoundedVec` composite. The encoded call still contains one
+compact vector length. Rebuild the client and recompute its runtime
+fingerprint before rehearsing real votes.
 
 * Wider bounds retain the SCALE vector encoding. `ActiveWorkers` grows
   from 64 to 320, `TaskAssignments` and `VerifiedCommitments` from 64 to

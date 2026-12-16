@@ -2,6 +2,8 @@
 
 import copy
 import hashlib
+import json
+import os
 import struct
 from pathlib import Path
 from types import SimpleNamespace
@@ -75,7 +77,9 @@ def fake_call(*, call_module, call_function, call_params):
         args = encode(call_params["commitment"])
     else:
         assert call_function == "submit_commitment_batch"
-        leaves = call_params["leaves"]
+        # The runtime exposes BoundedVec as a one-field tuple around Vec.
+        (leaves,) = call_params["leaves"]
+        assert isinstance(leaves, list)
         args = struct.pack(
             "<QIB", call_params["task_id"], call_params["epoch"], len(leaves) << 2
         )
@@ -143,7 +147,7 @@ def worker():
     return client, payload
 
 
-def test_cross_language_vector(worker):
+def check_cross_language_vector(worker):
     client, payload = worker
     preimage, digest, signature, args = map(
         bytes.fromhex, VECTOR.read_text().splitlines()
@@ -165,6 +169,12 @@ def test_cross_language_vector(worker):
     leaf["signature"]["Sr25519"] = "0x" + signature[1:].hex()
     assert client.submit_commitment_batch([leaf]) == "tx"
     assert client._submit_call.call_args.args[0].data.data[2:] == args
+    return leaf
+
+
+def test_cross_language_vector(worker):
+    leaf = check_cross_language_vector(worker)
+    client, _ = worker
     client.get_genesis_hash = lambda: h(2)
     with pytest.raises(ValueError, match="invalid batch leaf"):
         client.submit_commitment_batch([leaf])
@@ -176,6 +186,12 @@ def test_cross_language_vector(worker):
 @pytest.mark.parametrize("size", [1, 5, 20, 32])
 def test_grouping_across_shards_and_rejection_before_send(worker, size):
     client, payload = worker
+    leaves = signed_leaves(client, payload, size)
+    client.submit_commitment_batch(leaves)
+    check_rejections(client, leaves)
+
+
+def signed_leaves(client, payload, size):
     leaves = []
     for index in range(size):
         pair = sr25519.pair_from_seed(h(index + 1))
@@ -189,7 +205,10 @@ def test_grouping_across_shards_and_rejection_before_send(worker, size):
                 42, dict(payload, shard_index=index // 5), vrf_public_key=VRF
             )
         )
-    client.submit_commitment_batch(leaves)
+    return leaves
+
+
+def check_rejections(client, leaves):
     for bad in ([], leaves * 33, [leaves[0], leaves[0]]):
         with pytest.raises(ValueError):
             client.submit_commitment_batch(bad)
@@ -208,6 +227,39 @@ def test_grouping_across_shards_and_rejection_before_send(worker, size):
     with pytest.raises(ValueError):
         client.submit_commitment_batch(leaves)
     client._submit_call.assert_called_once()
+
+
+@pytest.mark.skipif(
+    not os.getenv("FLCHAIN_TEST_BATCH_NODE"),
+    reason="requires the matching Linux node supplied by Live smoke",
+)
+def test_batch_with_runtime_metadata(worker, tmp_path):
+    """Use the node's actual BoundedVec, AccountId and MultiSignature codecs.
+
+    Only the genesis, registered test key and submission are fixtures. No
+    signed intent for the golden vector's genesis is broadcast on this node.
+    """
+    from scripts.rehearse_upgrade import development_spec, finalized, node
+
+    binary = Path(os.environ["FLCHAIN_TEST_BATCH_NODE"]).resolve(strict=True)
+    spec = tmp_path / "dev.json"
+    spec.write_text(json.dumps(development_spec(binary)))
+    client, payload = worker
+    with node(binary, spec, tmp_path / "db", tmp_path / "node.log") as (chain, _):
+        head = finalized(chain)
+        assert chain.get_block_runtime_version(head)["specVersion"] == 58
+        client._substrate = chain
+        check_cross_language_vector(worker)
+        for size in (1, 5, 20, 32):
+            leaves = signed_leaves(client, payload, size)
+            client.submit_commitment_batch(leaves)
+            call = client._submit_call.call_args.args[0]
+            expected = fake_call(
+                call_module="FlPow",
+                call_function="submit_commitment_batch",
+                call_params={"task_id": 42, "epoch": 7, "leaves": [leaves]},
+            )
+            assert bytes(call.data.data)[1:] == expected.data.data[1:]
 
 
 @pytest.mark.parametrize(
