@@ -28,6 +28,8 @@ python -m scripts.signed_capacity --node "$node" --case scheduling --workers 320
 python -m scripts.signed_capacity --node "$node" --workers 80 --batch-size 0 --output evidence/single
 python -m scripts.signed_capacity --node "$node" --workers 80 --batch-size 32 --output evidence/batch
 python -m scripts.rehearse_challenge --node "$node" --output evidence/challenge
+# Local process exits and recovery, separate from hosted handoff
+python -m scripts.rehearse_batch_restart --node "$node" --output evidence/restart
 # Longer local experiment, outside the regular smoke matrix
 python -m scripts.staggered_load --node "$node" --mode both --output evidence/staggered
 ```
@@ -129,6 +131,37 @@ but run in one Python process. These measurements include that bottleneck.
   vote, a pool acknowledgement or a local timeout cannot release a stake.
   Completion here stops at audit closure. Issuing rewards, the full model
   checkpoint and multi-round training are outside this measurement.
+
+## Abrupt process exits
+
+The optional local restart trial runs the SDK in fresh Python interpreters
+against two copies of one closed five-worker development chain. Each worker
+exits inside its relay callback after the durable signed journal has been
+checked. A different process relays four leaves. Restart those four owners
+and require exact read-only recovery. The fifth must first remain parked.
+
+* In `response-loss`, stop the fifth worker immediately after inclusion of
+  its own single, before the SDK can save the result. A fresh interpreter
+  must recover without submitting a second single.
+* In `claim-loss`, exit after the retry marker is durable, before broadcast.
+  Another restart must refuse to send. Verify the four existing records,
+  relay the missing original leaf in a one-leaf batch and check recovery.
+  Without a later matching commitment, the update stays parked. Preserve
+  the journal and supporting state. Never clear the marker to force a send.
+
+Each arm checks the finalized event counts and transaction hashes, all five
+worker signatures, business digests, uniqueness bits, journal transitions
+and unchanged accountant files. Only development identities are used.
+The private trial directory is temporary. The two public JSON reports contain
+no payloads, private keys or signed leaves. This covers process loss on one
+host. Power loss, chain reorganization and a remote relay are separate tests.
+
+## Receipt and challenge boundaries
+
+A verified per-chunk or completion receipt does not establish that the
+aggregation pallet would accept a selective-omission claim. See the
+[version checks](../COMPAT.md). The independent challenge below concerns a
+PoTT audit verdict. It exercises a different call and an independent panel.
 
 ## Independent challenge
 

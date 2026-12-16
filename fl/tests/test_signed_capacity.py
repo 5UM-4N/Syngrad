@@ -2,9 +2,9 @@
 
 from __future__ import annotations
 
+import sys
 from hashlib import blake2b
 from pathlib import Path
-import sys
 from types import SimpleNamespace
 from unittest.mock import Mock
 
@@ -16,7 +16,7 @@ from scripts import signed_capacity as cap
 
 
 def event(kind, module="System", **fields):
-    return dict(module_id=module, event_id=kind, attributes=fields)
+    return {"module_id": module, "event_id": kind, "attributes": fields}
 
 
 OK = event("ExtrinsicSuccess", dispatch_info={"weight": {"ref_time": 41}})
@@ -117,13 +117,13 @@ def test_no_synthetic_replay_or_latency_for_an_empty_draw():
         "p95": 19,
         "max": 20,
     }
-    first = dict(
-        stage="single",
-        block=2,
-        dispatch={"class": "Normal", "weight": {"ref_time": 5}},
-        size=7,
-        observed_s=0.5,
-    )
+    first = {
+        "stage": "single",
+        "block": 2,
+        "dispatch": {"class": "Normal", "weight": {"ref_time": 5}},
+        "size": 7,
+        "observed_s": 0.5,
+    }
     end = dict(first, block=6, observed_s=2.0)
     data = cap.stages([first, first, end])["single"]
     assert (
@@ -163,9 +163,13 @@ def test_replay_scope_is_unique():
         verdict=SimpleNamespace(value="pass"), steps_checked=5, steps_reexecuted=5
     )
     replay = cap.CheckedReplay(inner)
-    scope = dict(
-        task_id=3, worker="worker", epoch=2, shard_index=1, steps=list(range(5))
-    )
+    scope = {
+        "task_id": 3,
+        "worker": "worker",
+        "epoch": 2,
+        "shard_index": 1,
+        "steps": list(range(5)),
+    }
     replay.audit(**scope)
     with pytest.raises(RuntimeError, match="duplicate"):
         replay.audit(**scope)
@@ -398,3 +402,94 @@ def test_provenance_observes_runtime_threads_without_changing_them(
         torch.get_num_interop_threads(),
         torch.get_default_dtype(),
     )
+
+
+def test_restart_park_rejects_unrelated_failures():
+    from flchain_fl.prepared_payload import PreparedPayloadRecoveryError
+
+    from scripts.rehearse_batch_restart import expected_park
+
+    e = PreparedPayloadRecoveryError("cannot reconcile")
+    assert not expected_park(e, claimed=False)
+    for cause in (
+        ConnectionError("RPC unavailable"),
+        PreparedPayloadRecoveryError("disk unavailable"),
+    ):
+        e.__cause__ = cause
+        assert not expected_park(e, claimed=False)
+        assert not expected_park(e, claimed=True)
+    e.__cause__ = ConnectionError("no finalized record for the signed batch")
+    assert expected_park(e, claimed=False)
+    assert not expected_park(e, claimed=True)
+    e.__cause__ = PreparedPayloadRecoveryError("cannot repeat a batch recovery send")
+    assert expected_park(e, claimed=True)
+    assert not expected_park(e, claimed=False)
+
+
+@pytest.mark.parametrize("fault", ["orphan", "wrong-count", "failed", None])
+def test_restart_evidence_is_tied_to_successful_finalized_extrinsics(fault):
+    from scripts.rehearse_batch_restart import transactions
+
+    chain = Mock()
+    chain.get_block_hash.return_value = "0x" + "ab" * 32
+    chain.rpc_request.return_value = {"result": {"block": {"extrinsics": ["0x0478"]}}}
+    verified = event("CommitmentVerified", "FlPow")
+    events = [
+        event("ExtrinsicFailed") if fault == "failed" else OK,
+        verified,
+        verified,
+        event(
+            "CommitmentBatchSubmitted",
+            "FlPow",
+            leaves=1 if fault == "wrong-count" else 2,
+        ),
+    ]
+    chain.get_events.return_value = [
+        SimpleNamespace(value=dict(e, extrinsic_idx=0)) for e in events
+    ]
+    if fault == "orphan":
+        chain.get_events.return_value.append(
+            SimpleNamespace(value=dict(verified, extrinsic_idx=5))
+        )
+    if fault:
+        with pytest.raises(RuntimeError):
+            transactions(chain, 7, 7)
+        return
+    [t] = transactions(chain, 7, 7)
+    assert (t["block"], t["index"], t["leaves"], t["batch"]) == (7, 0, 2, True)
+    assert t["tx"] == "0x" + blake2b(b"\x04x", digest_size=32).hexdigest()
+
+
+def test_process_loss_exports_only_public_reports(monkeypatch, tmp_path):
+    from scripts import rehearse_batch_restart as trial
+
+    public = tmp_path / "public"
+    monkeypatch.setattr(
+        sys, "argv", ["restart", "--node", sys.executable, "--output", str(public)]
+    )
+    private = []
+
+    def enroll(binary, path, count):
+        assert count == 5
+        private.append(path)
+        (path / "enroll.json").write_bytes(b"{}")
+        (path / "dev.json").write_bytes(b"{}")
+        (path / "CapacityWorker-0").mkdir()
+        (path / "CapacityWorker-0" / "vrf.seed").write_bytes(b"test")
+
+    def exercise(binary, path, label):
+        assert (path / "CapacityWorker-0" / "vrf.seed").read_bytes() == b"test"
+        private.append(path)
+        return {"scenario": label, "transactions": ["first", "last"]}
+
+    monkeypatch.setattr(trial.sc, "enroll", enroll)
+    monkeypatch.setattr(trial, "exercise", exercise)
+    trial.main()
+    assert sorted(p.name for p in public.iterdir()) == [
+        "claim-loss.json",
+        "response-loss.json",
+    ]
+    assert len(private) == 3 and all(not p.exists() for p in private)
+    with pytest.raises(FileExistsError):
+        trial.main()
+    assert len(private) == 3

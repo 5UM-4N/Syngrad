@@ -5,6 +5,7 @@ scripts/verifier_loop.py text eol=lf
 # The offline evidence records the literal SHA-256 of these drivers.
 scripts/signed_capacity.py text eol=lf
 scripts/rehearse_challenge.py text eol=lf
+scripts/rehearse_batch_restart.py text eol=lf
 scripts/staggered_load.py text eol=lf
 # The replay contract binds the actual bytes, including the final newline.
 fl/examples/compute-workloads/train.txt text eol=lf
