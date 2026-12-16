@@ -104,17 +104,18 @@ impl flchain_task_registry::Config for Test {
 pub struct TestCommittee;
 impl crate::AuditCommitteeProvider<u64> for TestCommittee {
     fn is_member(who: &u64) -> bool {
-        matches!(who, 90..=92)
+        (90..90 + u64::from(TestBootstrapSeats::get())).contains(who)
     }
     fn member_count() -> u32 {
-        3
+        TestBootstrapSeats::get()
     }
     fn members() -> Vec<u64> {
-        vec![90, 91, 92]
+        (90..90 + u64::from(TestBootstrapSeats::get())).collect()
     }
 }
 
 parameter_types! {
+    pub static TestBootstrapSeats: u32 = 3;
     pub TestAuditResolutionBudget: frame_support::weights::Weight =
         frame_support::weights::Weight::from_parts(1_000_000_000_000, u64::MAX);
     pub const AuditProbability: Perbill = Perbill::from_percent(5);
@@ -175,6 +176,7 @@ impl crate::Config for Test {
 }
 
 pub(crate) fn new_test_ext() -> sp_io::TestExternalities {
+    TestBootstrapSeats::set(3);
     TEST_MIN_WORKERS_PER_SHARD.with(|value| value.set(1));
     let mut storage = frame_system::GenesisConfig::<Test>::default()
         .build_storage()
@@ -5667,6 +5669,45 @@ fn legacy_selection_buckets_migrate_in_order() {
         let _ = crate::migrations::v1::migrate::<Test>();
         assert_eq!(workers(21).len(), 3);
     });
+}
+
+#[test]
+fn bootstrap_draw_reserves_the_whole_snapshot_before_touching_liabilities() {
+    for seats in [0u32, 7, 21] {
+        new_test_ext().execute_with(|| {
+            TestBootstrapSeats::set(seats);
+            System::set_block_number(1);
+            let entropy = [42u8; 32];
+            let entry = (0..10000u64)
+                .map(|i| queue_selection_entry(i, 1))
+                .find(|entry| FlPow::audit_selection_draw(entry, &entropy).2)
+                .unwrap();
+            let key =
+                crate::audit_key(entry.task_id, &entry.worker, entry.epoch, entry.shard_index);
+            assert_ok!(FlPow::queue_audit_selection(3, entry));
+            crate::AuditSelectionCursor::<Test>::put((3u64, 0u32));
+            crate::AuditSelectionEntropy::<Test>::insert(3, entropy);
+            System::set_block_number(3);
+            let exact = <() as crate::WeightInfo>::audit_queue_base()
+                .saturating_add(<() as crate::WeightInfo>::audit_queue_step())
+                .saturating_add(<() as crate::WeightInfo>::resolve_audit_selection(true))
+                .saturating_add(<() as crate::WeightInfo>::bootstrap_committee());
+            let short = exact.saturating_sub(frame_support::weights::Weight::from_parts(1, 0));
+            assert!(FlPow::drain_audit_selections(3, short).all_lte(short));
+            assert_eq!(FlPow::queued_audit_selections(3).len(), 1);
+            assert!(!FlPow::has_open_verifier_liability(&90));
+            assert_eq!(FlPow::drain_audit_selections(3, exact), exact);
+            assert!(FlPow::queued_audit_selections(3).is_empty());
+            let members = FlPow::audit_committee_members(key).unwrap_or_default();
+            assert_eq!(members.len() as u32, seats);
+            for member in members.iter() {
+                assert!(FlPow::has_open_verifier_liability(member));
+            }
+            if seats == 0 {
+                assert_eq!(FlPow::audits_without_committee(), 1);
+            }
+        });
+    }
 }
 
 #[test]
