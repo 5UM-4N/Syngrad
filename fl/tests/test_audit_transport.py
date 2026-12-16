@@ -1377,8 +1377,21 @@ def test_audit_worker_identity_matches_backend_storage_identity():
     assert InMemoryChainClient().audit_worker_identity("worker-7") == "worker-7"
 
     client = object.__new__(SubstrateRPCClient)
-    client._signer = SimpleNamespace(ss58_address="5Signer")
-    assert client.audit_worker_identity("friendly-name") == "5Signer"
+    pytest.importorskip("scalecodec")
+    from flchain_fl._substrate import Keypair
+
+    client._signer = Keypair.create_from_uri("//Charlie", ss58_format=42)
+    expected = Keypair.create_from_uri("//Charlie", ss58_format=0).ss58_address
+    client._substrate = SimpleNamespace(get_constant=lambda pallet, name: None)
+    with pytest.raises(ConnectionError, match="System.SS58Prefix"):
+        client.audit_worker_identity("friendly-name")
+    client._substrate = SimpleNamespace(
+        get_constant=lambda pallet, name: {("System", "SS58Prefix"): 0}[pallet, name]
+    )
+    assert client.audit_worker_identity("friendly-name") == expected
+    assert client.account_id != expected
+    assert client.account_pubkey(expected) == client.proof_worker_bytes()
+    assert client.audit_worker_identity("//Bob") == expected
 
 
 # --------------------------------------------------------------------------

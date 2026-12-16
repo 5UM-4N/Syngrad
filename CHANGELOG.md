@@ -20,6 +20,10 @@ Version tags use the `vX.Y.Z` format.
   or reset disposable chains as described in [COMPAT](docs/COMPAT.md).
   Rewards remain halted. Earlier throughput projections need remeasurement.
 
+- Match signed audit mailbox labels to the runtime's SS58 prefix.
+  Exercise real seven-voter replay on a disposable strict development chain.
+  See [committee replay](docs/testing/committee-replay.md).
+
 ### Runtime spec 57 / FL 14: worker-signed commitment batches (ADR 0094)
 
 - Add `FlPow.submit_commitment_batch` (call 21): a worker assigned to the

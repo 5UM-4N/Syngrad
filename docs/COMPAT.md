@@ -24,6 +24,15 @@ wire fields, receipt or signature/proof domains. FL stays at 14. The
 * Below five openings the production cohort enters the evidence gate.
   A replay does not create a clean statistical result for a small sample.
 
+* The worker derives its signed audit mailbox label from the account's
+  public key and the runtime's `System.SS58Prefix`. The development chain
+  decodes prefix zero while a fresh signer normally displays prefix 42.
+  Different strings would select different journal and object keys. Neither
+  the schema nor the signature domain changes. Drain existing work and retain
+  its original journals before the cutover. Do not rename, discard or sign
+  another envelope for an already anchored digest. Recompute the runtime
+  fingerprint with the upgraded client before provisioning fresh tasks.
+
 ### Upgrade procedure
 
 1. Stop new submissions and tasks. Drain pending and assigned three-holder

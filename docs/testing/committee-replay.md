@@ -1,0 +1,65 @@
+# Five-worker committee replay
+
+Run the **Live smoke** workflow manually with `committee_replay` selected.
+It runs five additional cases. Each one starts a temporary development node,
+one attester, one operator, a leader, an aggregator, and a separate process
+and private vote journal for each of seven bonded replay verifiers. All
+accounts belong to one host. These checks cover protocol behavior only.
+
+For an individual case use a clean checkout, the exact node and Python
+wheel from that revision, a project virtual environment with CPU Torch,
+and a fresh private run directory. The node and aggregator ports must be
+free. The scripts use development keys exclusively on loopback.
+
+```bash
+export FLCHAIN_NODE_BIN="$PWD/smoke-build/flchain-node"
+export FLCHAIN_BUILD_FROM_SOURCE=1
+export FLCHAIN_RUN_DIR="$(mktemp -d)"
+export CHECKPOINT_PATH="$FLCHAIN_RUN_DIR/checkpoints"
+export OMP_NUM_THREADS=1 MKL_NUM_THREADS=1
+trap 'bash scripts/three_daemon_smoke.sh down' EXIT
+SMOKE_STRICT_POTT=1 SMOKE_STRICT_DATA=replay SMOKE_REPLAY_CASE=honest \
+  bash scripts/three_daemon_smoke.sh
+```
+
+| Case | Condition | Required evidence |
+|---|---|---|
+| `honest` | Four sites train on one synthetic signal, a fifth on another. All use the declared learner. | A finalized MAD flag, five retained workers, seven signed votes per worker, 175 reexecuted steps, challenge expiry, five final passes, finalized checkpoint, loss and receipts. |
+| `four` | One assigned site never starts. Four submit and open. | Unscored MAD, 140 reexecuted steps, four final passes, checkpoint, loss and receipts. |
+| `invalid` | One local test optimizer applies a faulty post-step bias change. | Step mismatch in replay, final adverse verdict on the faulty worker, closed attempt and no checkpoint. |
+| `offline` | Three bonded processes go offline before voting. | Four positive reveals per audit fall short of quorum. All five digests were anchored. No worker verdict or penalty. The evidence deadline closes the attempt. |
+| `unavailable` | The readers have empty local replicas while workers publish and anchor as usual. | All seven voters explicitly abstain for each worker, five inconclusive outcomes, no worker fault, terminal timeout. |
+
+The standard strict test still checks a clean finish. Use
+`SMOKE_STRICT_DATA=diverse` for the original heterogeneous data without
+this committee. A gate there stops the test. The controlled clustered
+samples here are designed to exercise the gate and cannot measure its
+population false-positive rate.
+
+## Evidence and timing
+
+The harness keeps the seed audit policy visible, requires payload roots
+and transcripts, verifies reward halt, and uses normal signed calls to bond,
+declare fingerprints, publish digests, vote, close and finalize. Test-only
+funding is restricted to fresh development genesis. No committee member
+can authorize release with a provisional judgment. Inspect the workflow
+logs for the finalized trigger, the pending interval, deadlines and the
+final checkpoint or abort. Retain the source revision and final block
+hashes with the report. Private journals, envelopes and training records
+must stay out of uploaded logs.
+
+At a three-second block target, 200 voting blocks followed by 600
+challenge blocks take about 40 minutes before the first possible
+unchallenged finalization. The chain's 1,600-block evidence deadline
+takes about 80 minutes. The rehearsal allows 5,400 seconds for the
+aggregate, keeps its development fallback outside the test window, and
+sets a 5,700-second worker watchdog. Ordinary short timeouts can interrupt
+this path even when every worker is honest. The smoke settings do not
+change chain deadlines, finality, DP accounting or statistical thresholds.
+A stalled chain can still exceed a finite wall-clock budget.
+
+This rehearsal uses one validator for block production and attestation.
+It exercises a separate bonded seven-person PoTT committee. A second
+independent fourteen-seat challenge committee, distinct operators, adverse
+network conditions and calibrated production policies require separate
+evidence.

@@ -79,15 +79,24 @@ if [[ "$SMOKE_STRICT_POTT" == 1 ]]; then
   # minibatches request a full committee on this single-validator chain.
   export SMOKE_STRICT_DATA="${SMOKE_STRICT_DATA:-aligned}"
   case "$SMOKE_STRICT_DATA" in
-    aligned|diverse) ;;
-    *) echo "SMOKE_STRICT_DATA must be aligned or diverse" >&2; exit 1 ;;
+    aligned|diverse|replay) ;;
+    *) echo "SMOKE_STRICT_DATA must be aligned, diverse or replay" >&2; exit 1 ;;
   esac
 else
   unset SMOKE_STRICT_DATA
 fi
-WORKER_MODULE=flchain_fl.worker
+WORKER_MODULE=(flchain_fl.worker)
 if [[ "${SMOKE_STRICT_DATA:-}" == aligned ]]; then
-  WORKER_MODULE=scripts.strict_pott_smoke
+  WORKER_MODULE=(scripts.strict_pott_smoke)
+elif [[ "${SMOKE_STRICT_DATA:-}" == replay ]]; then
+  WORKER_MODULE=(scripts.replay_smoke worker)
+  # 200 vote blocks + 600 challenge blocks. Do not use the local
+  # observe-only shortcut while the chain is holding an audit.
+  TIMEOUT_SECONDS="${SMOKE_TIMEOUT_SECONDS:-5400}"
+  export AGGREGATOR_ENFORCE_EXCLUSION=1
+  export AGGREGATOR_ROUND_ABORT_SECONDS=5400
+  export AGGREGATOR_EXCLUSION_WAIT_SECONDS=6000
+  export FL_WORKER_ROUND_WATCHDOG_SECONDS=5700
 fi
 export WORKER_MODEL="$SMOKE_MODEL"
 export MODEL_HASH="$SMOKE_MODEL"
@@ -129,7 +138,7 @@ start_daemon() {
 }
 
 stop_all() {
-  for name in leader verifier operator worker-smoke worker-smoke-{1..10}; do
+  for name in leader verifier operator worker-smoke worker-smoke-{1..10} replay-voter-{1..7}; do
     if [[ -f "$PID_DIR/$name.pid" ]]; then
       kill "$(cat "$PID_DIR/$name.pid")" 2>/dev/null || true
       rm -f "$PID_DIR/$name.pid"
@@ -220,6 +229,25 @@ rm -f "$FLCHAIN_UNMASK_RELAY_STATE_FILE" "$FLCHAIN_AGGREGATOR_ROUND_STATE_FILE" 
 mkdir -p "$RECEIPT_ROOT" "$RUN_DIR/worker-state" "$PRIVATE_STATE_DIR"
 chmod 700 "$RECEIPT_ROOT" "$RUN_DIR/worker-state" "$PRIVATE_STATE_DIR"
 bash "$ROOT_DIR/scripts/local_testnet.sh" up
+
+if [[ "${SMOKE_STRICT_DATA:-}" == replay ]]; then
+  export FLCHAIN_AUDIT_REVEAL_STORE=local
+  export FLCHAIN_SINGLE_HOST_REHEARSAL=1
+  export FLCHAIN_DP_AUDIT_REVEAL_DIR="$PRIVATE_STATE_DIR/replay-store"
+  export OPERATOR_AUDIT_CLEANUP_STATE="$PRIVATE_STATE_DIR/replay-cleanup.json"
+  export SMOKE_REPLAY_LOG_DIR="$LOG_DIR"
+  mkdir -p "$FLCHAIN_DP_AUDIT_REVEAL_DIR"
+  chmod 700 "$FLCHAIN_DP_AUDIT_REVEAL_DIR"
+  for i in {1..7}; do
+    start_daemon "replay-voter-$i" \
+      CHAIN_SIGNER_URI="//SmokeReplay//$i" CHAIN_SUDO_URI= \
+      VERIFIER_POTT=1 VERIFIER_EVAL_BATCH_SIZE=2 MAX_GRADIENT_NORM=0.0008 \
+      VERIFIER_DA_DIR="$DA_DIR" VERIFIER_SCALE_LOG2S=16 \
+      FLCHAIN_AUDIT_VOTE_STATE="$PRIVATE_STATE_DIR/voter-$i.json" \
+      "$PYTHON_BIN" -m scripts.replay_smoke voter --index "$i"
+  done
+  "$PYTHON_BIN" -m scripts.replay_smoke pool
+fi
 
 # 3. Create the V2Sketch task (idempotent: an existing identical task is
 #    validated and accepted by deploy_task's read-back).
@@ -480,6 +508,10 @@ if [[ "$EMPTY_EPOCH" != "1" ]]; then
 # reuse the old 0.04 setting: that was safe only for the retired p_min=3599
 # demo group. Epsilon depends on sigma rather than C, so the budget math above
 # is unchanged.
+if [[ "${SMOKE_STRICT_DATA:-}" == replay && "${SMOKE_REPLAY_CASE:-}" == four ]]; then
+  # All five are assigned. Only the first four submit and open this round.
+  WORKERS=4
+fi
 for ((i = 1; i <= WORKERS; i++)); do
   WORKER_STATE_DIR="$RUN_DIR/worker-state/worker-$i"
   start_daemon "worker-smoke-$i" \
@@ -499,7 +531,7 @@ for ((i = 1; i <= WORKERS; i++)); do
     FLCHAIN_PREPARED_PAYLOAD_DIR="$WORKER_STATE_DIR/prepared-payloads" \
     FLCHAIN_STREAMING="$STREAMING" \
     MAX_ROUNDS=0 ROUND_INTERVAL_SECONDS=3 \
-    "$PYTHON_BIN" -m "$WORKER_MODULE"
+    "$PYTHON_BIN" -m "${WORKER_MODULE[@]}"
 done
 fi
 
@@ -631,18 +663,26 @@ shards = [int(raw) for raw in os.environ["SMOKE_SHARDS"].split(",") if raw.strip
 deadline = time.time() + float(os.environ["SMOKE_TIMEOUT_SECONDS"])
 last = ""
 bound_head = None
+replay = None
+if os.getenv("SMOKE_STRICT_DATA") == "replay":
+    from scripts.replay_smoke import ReplayEvidence
+    replay = ReplayEvidence(chain)
 while time.time() < deadline:
     if os.environ["SMOKE_STRICT_POTT"] == "1" and bound_head is None:
         from scripts.strict_pott_smoke import strict_cohort_ready
         current = chain._get_finalized_head_hash()
         if strict_cohort_ready(chain, task_id, current):
             bound_head = current
-            print({"strict_transcripts": 5, "epoch": 2, "finalized_head": current}, flush=True)
+            print({"strict_transcripts": len(replay.keys) if replay else 5, "epoch": 2, "finalized_head": current}, flush=True)
+    if replay is not None and bound_head is not None:
+        replay.observe()
+        if replay.aborted():
+            raise SystemExit(0)
     per_shard: dict[int, dict] = {}
     for shard in shards:
         checkpoint = chain.get_canonical_checkpoint(task_id, shard_index=shard)
         state = chain.get_round(task_id, shard_index=shard) or {}
-        if state.get("phase") == "SeedFinalized" and chain.get_round_audit_pending(
+        if replay is None and state.get("phase") == "SeedFinalized" and chain.get_round_audit_pending(
             task_id, shard_index=shard, block_hash=chain._get_finalized_head_hash()
         ):
             raise SystemExit(
@@ -683,6 +723,9 @@ while time.time() < deadline:
         # Multi-shard: the barrier must have advanced the training epoch
         # past 1 (each shard finalized round 1 for epoch 1).
         epoch = int(chain.get_task_epoch(task_id))
+        if replay is not None and not replay.complete():
+            time.sleep(3)
+            continue
         if len(shards) > 1 and epoch < 2:
             time.sleep(3)
             continue
@@ -723,7 +766,13 @@ if [[ "$EMPTY_EPOCH" == "1" ]]; then
   exit 0
 fi
 
-# 7. Every variant must leave verifiable protocol-6 completion evidence for
+# An expected terminal abort has no completed aggregate or completion receipts.
+if [[ "${SMOKE_STRICT_DATA:-}" == replay && "${SMOKE_REPLAY_CASE:-}" =~ ^(offline|unavailable|invalid)$ ]]; then
+  echo "negative committee replay case verified"
+  exit 0
+fi
+
+# 7. Every completed round must leave verifiable protocol-6 completion evidence for
 #    every worker. The streaming variant additionally proves that the M6 path
 #    carried the payload and produced current-protocol transport receipts.
 if [[ "$STREAMING" == "1" ]]; then

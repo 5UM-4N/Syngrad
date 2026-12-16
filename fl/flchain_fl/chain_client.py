@@ -1985,9 +1985,23 @@ class SubstrateRPCClient:
         return bytes(self._signer.public_key)
 
     def audit_worker_identity(self, worker_id: str | None = None) -> str:
-        """Signer SS58 identity stored in on-chain audit requests."""
+        """Use the same SS58 representation as decoded PendingAudits.
+
+        The keypair defaults to prefix 42, while the metadata can specify
+        another prefix (including zero). The exact worker string keys the
+        durable reveal, signed envelope, and shared mailbox. Pick it before
+        training and never re-sign an existing envelope under an alias.
+        """
+        from flchain_fl._substrate.utils.ss58 import ss58_encode
+
         del worker_id
-        return self.account_id
+        # Each client pins one signer and one exact runtime version.
+        if not hasattr(self, "_audit_signer_address"):
+            prefix = self._constant("System", "SS58Prefix", default=0, required=True)
+            self._audit_signer_address = ss58_encode(
+                self.proof_worker_bytes(), ss58_format=prefix
+            )
+        return self._audit_signer_address
 
     def get_genesis_hash(self) -> bytes:
         """Return the chain genesis hash as exactly 32 raw bytes."""
