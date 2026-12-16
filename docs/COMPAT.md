@@ -13,6 +13,13 @@ metadata's `BoundedVec` composite. The encoded call still contains one
 compact vector length. Rebuild the client and recompute its runtime
 fingerprint before rehearsing real votes.
 
+PoTT fingerprints cover literal source bytes. Fresh checkouts now pin LF
+for the Python replay sources even on Git installations using autocrlf.
+Existing worktrees can retain their previous line endings. Stage a clean
+checkout of the target revision, recompute the profile from the actual
+distribution and compare before declaring it. Do not normalize the hash
+input or reuse a policy merely because the Git commit matches.
+
 The opt-in V2 batch path adds private local fields to `replay.json`. It
 persists the complete signed leaf, the post-charge accountant snapshot
 and, when needed, a one-time recovery marker. These fields never enter
