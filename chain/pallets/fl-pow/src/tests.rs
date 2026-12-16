@@ -174,7 +174,7 @@ impl crate::Config for Test {
     type EmptyEpochGraceBlocks = ConstU32<10>;
     type BatchProtocolVersion = ConstU32<14>;
     type LeafSignatureFilter = frame_support::traits::Everything;
-    type MaxBatchLeaves = ConstU32<8>;
+    type MaxBatchLeaves = ConstU32<32>;
     type LeafSignature = sp_runtime::testing::TestSignature;
     #[cfg(feature = "runtime-benchmarks")]
     type BenchmarkHelper = TestBatchHelper;
@@ -5849,6 +5849,10 @@ fn challenge_committee_from_the_index_matches_the_old_scan() {
 /// Register `workers`, create a 4-shard V1 task and assign it. Returns the
 /// `(worker, shard)` assignments.
 fn setup_batch_task(workers: &[u64]) -> Vec<(u64, u16)> {
+    setup_batch_cohort(workers, 2)
+}
+
+fn setup_batch_cohort(workers: &[u64], per_shard: u32) -> Vec<(u64, u16)> {
     for &who in workers {
         assert_ok!(TaskRegistry::register_worker(
             RuntimeOrigin::signed(who),
@@ -5877,8 +5881,7 @@ fn setup_batch_task(workers: &[u64]) -> Vec<(u64, u16)> {
         },
         10_000,
     ));
-    // Two workers per shard, so the batch spans several accounts.
-    TEST_MIN_WORKERS_PER_SHARD.with(|value| value.set(2));
+    TEST_MIN_WORKERS_PER_SHARD.with(|value| value.set(per_shard));
     assert_ok!(TaskRegistry::assign_task(RuntimeOrigin::root(), 0));
     for &who in workers {
         assert_ok!(FlPow::update_worker_record(
@@ -5923,7 +5926,7 @@ fn sign_leaf(signer: u64, commitment: GradientCommitmentData<u64>) -> crate::Sig
 
 fn batch(
     leaves: Vec<crate::SignedLeafOf<Test>>,
-) -> BoundedVec<crate::SignedLeafOf<Test>, ConstU32<8>> {
+) -> BoundedVec<crate::SignedLeafOf<Test>, ConstU32<32>> {
     BoundedVec::try_from(leaves).expect("batch bound")
 }
 
@@ -6420,5 +6423,36 @@ fn unselected_batch_leaf_can_receive_one_anomaly_audit() {
             crate::derive_delayed_audit_output(&other, &entropy),
             crate::derive_delayed_audit_output(&queued[0], &entropy)
         );
+    });
+}
+
+#[test]
+fn bad_last_leaf_reverts_a_full_cross_shard_batch() {
+    new_test_ext().execute_with(|| {
+        System::set_block_number(3);
+        let workers: Vec<_> = (1u64..=32).collect();
+        let assignments = setup_batch_cohort(&workers, 8);
+        assert_eq!(assignments.len(), 32);
+        let leader = assignments[0].0;
+        let leaves: Vec<_> = assignments
+            .iter()
+            .map(|&(who, shard)| sign_leaf(who, batch_commitment(who, shard)))
+            .collect();
+        let mut bad = leaves.clone();
+        bad[31].commitment.num_samples += 1;
+        assert_noop!(
+            FlPow::submit_commitment_batch(RuntimeOrigin::signed(leader), 0, 1, batch(bad)),
+            crate::Error::<Test>::InvalidLeafSignature,
+        );
+        assert!(FlPow::verified_commitments(0).is_empty());
+        assert_eq!(FlPow::pending_selections_by_task(0), 0);
+        assert_ok!(FlPow::submit_commitment_batch(
+            RuntimeOrigin::signed(leader),
+            0,
+            1,
+            batch(leaves)
+        ));
+        assert_eq!(FlPow::verified_commitments(0).len(), 32);
+        assert_eq!(FlPow::pending_selections_by_task(0), 32);
     });
 }
