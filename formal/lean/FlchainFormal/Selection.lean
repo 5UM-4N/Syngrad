@@ -1435,4 +1435,16 @@ theorem one_bit_grind_exhausts_margin :
 #print axioms capture_based_thresholds
 #print axioms one_bit_grind_exhausts_margin
 
+/- Spec 54 funnel for one cohort of attempted forgeries. Counts are nested
+   observations, so the bound needs no independence assumption. Selection
+   uses the single-submit VRF here. Batch leaf selection needs its own model.
+   In particular a digest alone cannot supply replay evidence (issue 7.1). -/
+theorem recovered_le_selected (selected available replayed decided recovered : Nat)
+    (ha : available ≤ selected) (hr : replayed ≤ available)
+    (hd : decided ≤ replayed) (hc : recovered ≤ decided) :
+    recovered ≤ selected ∧ (available = 0 → recovered = 0) := by
+  omega
+
+#print axioms recovered_le_selected
+
 end FlchainFormal.Selection
