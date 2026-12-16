@@ -1923,11 +1923,12 @@ class SubstrateRPCClient:
     #: submits up to 32 worker-signed commitments in one transaction. The
     #: single ``submit_commitment`` path is unchanged; four errors and one
     #: event are appended.
-    MIN_SUPPORTED_SPEC_VERSION = 57
+    #: Spec 58 retains epoch pages under an archive directory (ADR 0095).
+    MIN_SUPPORTED_SPEC_VERSION = 58
     #: Newer runtimes may change DP-policy bounds or commitment semantics.
     #: Refuse unknown versions until this client has been reviewed against
     #: their capability manifest.
-    MAX_SUPPORTED_SPEC_VERSION = 57
+    MAX_SUPPORTED_SPEC_VERSION = 58
 
     def _check_runtime_capability(self) -> None:
         mode = normalize_deployment_mode(os.getenv("FLCHAIN_DEPLOYMENT_MODE", "local"))
@@ -2606,13 +2607,31 @@ class SubstrateRPCClient:
     def list_commitments(
         self, task_id: int, *, block_hash: str | None = None
     ) -> list[dict[str, Any]]:
-        result = self._query_value(
-            "FlPow",
-            "VerifiedCommitments",
-            [task_id],
-            block_hash=block_hash,
+        """Read all retained epochs at one finalized head, oldest first."""
+        head = block_hash or self._get_finalized_head_hash()
+        hot = self._query_value(
+            "FlPow", "VerifiedCommitments", [task_id], block_hash=head
         )
-        return list(result or [])
+        archived = self._query_value(
+            "FlPow", "ArchivedCommitmentEpochs", [task_id], block_hash=head
+        )
+        if hot is None or archived is None:
+            raise ConnectionError("commitment storage unavailable")
+        epochs = [int(epoch) for epoch in archived]
+        if len(set(epochs)) != len(epochs) or any(
+            int(row["epoch"]) in epochs for row in hot
+        ):
+            raise ConnectionError("overlapping commitment epochs")
+        entries = []
+        for epoch in sorted(epochs):
+            page = self._query_value(
+                "FlPow", "ArchivedCommitmentPages", [task_id, epoch], block_hash=head
+            )
+            if not page or any(int(row["epoch"]) != epoch for row in page):
+                raise ConnectionError(f"inconsistent commitment page {task_id}/{epoch}")
+            entries.extend(page)
+        entries.extend(hot)
+        return entries
 
     def get_vector_commitment(
         self,
@@ -4184,9 +4203,7 @@ class SubstrateRPCClient:
         into a real binding on which dataset was trained.
         """
         target = self._resolve_account_id(worker) if worker else self.account_id
-        entries = (
-            self._query_value("FlPow", "VerifiedCommitments", [int(task_id)]) or []
-        )
+        entries = self.list_commitments(int(task_id))
         for entry in entries:
             record = entry if isinstance(entry, dict) else dict(entry)
             if (

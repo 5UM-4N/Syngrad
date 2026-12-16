@@ -113,7 +113,7 @@ fn selection<T: Config>(worker: &T::AccountId, pre: [u8; 32]) -> AuditSelectionO
 /// The worst case for the pending-audit scan on the resolve path: the task's
 /// audit queue holds 63 other audits.
 fn fill_pending_audits<T: Config>() {
-    let cap = T::MaxVerifiedCommitmentsPerTask::get().saturating_sub(1);
+    let cap = T::MaxTaskAuditEntries::get().saturating_sub(1);
     let entries: Vec<_> = (0..cap)
         .map(|i| AuditRequestOf::<T> {
             worker: account("audited", i, 0),
@@ -583,7 +583,7 @@ mod benchmarks {
         insert_bench_task::<T>();
         bond_bench_verifiers::<T>(v);
         // Leave room for this worker's audit in the per-task queue.
-        let cap = T::MaxVerifiedCommitmentsPerTask::get().saturating_sub(2);
+        let cap = T::MaxTaskAuditEntries::get().saturating_sub(2);
         let entries: Vec<_> = (0..cap)
             .map(|i| AuditRequestOf::<T> {
                 worker: account("audited", i, 0),
@@ -691,7 +691,7 @@ mod benchmarks {
         )
         .expect("worker bond");
         let (key, _) = open_audit_vote::<T>(&worker, m);
-        let cap = T::MaxVerifiedCommitmentsPerTask::get().saturating_sub(1);
+        let cap = T::MaxTaskAuditEntries::get().saturating_sub(1);
         let mut entries: Vec<_> = (0..cap)
             .map(|i| AuditRequestOf::<T> {
                 worker: account("audited", i, 0),

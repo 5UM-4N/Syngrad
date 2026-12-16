@@ -400,6 +400,8 @@ def test_payload_v4_substrate_lookup_queries_verified_storage_and_assignments():
 
     def query(module, storage, params, *, block_hash=None):
         queries.append((module, storage, params, block_hash))
+        if storage == "ArchivedCommitmentEpochs":
+            return []
         if storage == "VerifiedCommitments":
             return [
                 {
@@ -425,6 +427,7 @@ def test_payload_v4_substrate_lookup_queries_verified_storage_and_assignments():
     assert client.get_task_shard_workers(7, 2) == {worker}
     assert queries == [
         ("FlPow", "VerifiedCommitments", [7], finalized_hash),
+        ("FlPow", "ArchivedCommitmentEpochs", [7], finalized_hash),
         ("TaskRegistry", "TaskAssignments", [7], finalized_hash),
     ]
     assert snapshots == [finalized_hash, finalized_hash]
@@ -455,6 +458,7 @@ def test_payload_v4_unfinalized_best_head_commitment_is_not_resolved():
     assert client.get_vector_commitment(7, worker, 9, 2) is None
     assert queries == [
         ("FlPow", "VerifiedCommitments", [7], finalized_hash),
+        ("FlPow", "ArchivedCommitmentEpochs", [7], finalized_hash),
     ]
 
 
@@ -1644,6 +1648,8 @@ def test_rpc_audit_reveal_context_pins_all_chain_reads_to_one_finalized_hash():
                         "calibrationManifestHash": list(b"k" * 32),
                     }
                 )
+            if storage_function == "ArchivedCommitmentEpochs":
+                return _FakeValue([])
             if storage_function == "VerifiedCommitments":
                 return _FakeValue(
                     [
@@ -1696,7 +1702,7 @@ def test_rpc_audit_reveal_context_pins_all_chain_reads_to_one_finalized_hash():
     assert context.audit_policy.epsilon_scale == 3
     assert context.payload_root == bytes.fromhex("ee" * 32)
     assert context.reveal_digest == digest
-    assert len(substrate.queries) == 5
+    assert len(substrate.queries) == 6
     assert {query[3] for query in substrate.queries} == {finalized_hash}
     assert substrate.constant_reads == [
         ("FlPow", "AuditedStepsPerRound", finalized_hash)
@@ -1762,9 +1768,9 @@ def test_rpc_audit_reveal_digest_read_is_finalized_and_commit_shape_is_strict():
         client.commit_audit_reveal_digest(7, "5Worker", 9, 2, b"short")
 
 
-def test_chain_client_requires_runtime_spec_57():
-    assert SubstrateRPCClient.MIN_SUPPORTED_SPEC_VERSION == 57
-    assert SubstrateRPCClient.MAX_SUPPORTED_SPEC_VERSION == 57
+def test_chain_client_requires_runtime_spec_58():
+    assert SubstrateRPCClient.MIN_SUPPORTED_SPEC_VERSION == 58
+    assert SubstrateRPCClient.MAX_SUPPORTED_SPEC_VERSION == 58
 
 
 @pytest.mark.parametrize("value", [True, None, 0, 1, "false", "true", {}, []])
@@ -1877,9 +1883,9 @@ def test_in_memory_skip_empty_task_epoch_gates_on_current_epoch_commitments():
 @pytest.mark.parametrize(
     ("spec_version", "error"),
     [
-        (56, "older than"),
-        (57, None),
-        (58, "newer than"),
+        (57, "older than"),
+        (58, None),
+        (59, "newer than"),
     ],
 )
 def test_runtime_capability_enforces_exact_supported_window(
@@ -2548,3 +2554,26 @@ def test_in_memory_bootstrap_demo_state_uses_configured_shard_count():
     client.crank_round(1, shard_index=3)
     with pytest.raises(ValueError, match="unknown shard"):
         client.crank_round(1, shard_index=4)
+
+
+def test_commitment_pages_share_one_finalized_snapshot_and_fail_closed():
+    client = object.__new__(SubstrateRPCClient)
+    heads = iter(["0xfin"])
+    client._get_finalized_head_hash = lambda: next(heads)
+    pages = {1: [{"epoch": 1}], 2: [{"epoch": 2}]}
+
+    def query(module, storage, params, *, block_hash=None):
+        assert module == "FlPow" and block_hash == "0xfin" and params[0] == 7
+        if storage == "ArchivedCommitmentEpochs":
+            return [2, 1]
+        if storage == "VerifiedCommitments":
+            return [{"epoch": 3}]
+        assert storage == "ArchivedCommitmentPages"
+        return pages.get(params[1])
+
+    client._query_value = query
+    assert [row["epoch"] for row in client.list_commitments(7)] == [1, 2, 3]
+    for bad in (None, [], [{"epoch": 8}]):
+        pages[1] = bad
+        with pytest.raises(ConnectionError, match="inconsistent commitment page"):
+            client.list_commitments(7, block_hash="0xfin")
