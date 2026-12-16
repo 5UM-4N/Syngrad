@@ -121,10 +121,14 @@ class Wave:
                 call_params={"call": call.value},
             )
         address = keypair.ss58_address
-        if address not in self.nonces:
-            self.nonces[address] = self.chain.get_account_nonce(address)
+        # A development signer and the chain can display the same account
+        # with different SS58 prefixes. Both spend one nonce sequence.
+        identity = bytes(keypair.public_key)
+        require(len(identity) == 32, "expected an AccountId32 signer")
+        if identity not in self.nonces:
+            self.nonces[identity] = self.chain.get_account_nonce(address)
         tx = self.chain.create_signed_extrinsic(
-            call=call, keypair=keypair, nonce=self.nonces[address], era={"period": 128}
+            call=call, keypair=keypair, nonce=self.nonces[identity], era={"period": 128}
         )
         sent = time.monotonic()
         txid = self.chain.submit_extrinsic(tx).extrinsic_hash
@@ -134,7 +138,7 @@ class Wave:
         )
         require(txid not in self.pending, "duplicate transaction")
         self.pending[txid] = Submitted(method, address, sudo, sent)
-        self.nonces[address] += 1
+        self.nonces[identity] += 1
         return txid
 
     def flush(self, label):

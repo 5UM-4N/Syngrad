@@ -100,7 +100,8 @@ but run in one Python process. These measurements include that bottleneck.
 
 * Match pool hashes to locally signed bytes, finalized block bodies,
   dispatch outcomes and any development enrollment inner result. The
-  experiment records transaction hash, signer, index, bytes, dispatched
+  signer nonce is tracked by its 32-byte public key across SS58 address
+  prefixes. The experiment records transaction hash, signer, index, bytes, dispatched
   weight, block hash and chain timestamp. A failed trial exits nonzero.
 * Separate enrollment, restarts and verifier declarations from measured
   stages. `inclusive_blocks` includes gaps between first and last

@@ -75,8 +75,39 @@ def test_wrong_rpc_hash_cannot_match_signed_bytes():
         value={"call_module": "FlPow", "call_function": "submit_commitment"}
     )
     with pytest.raises(RuntimeError, match="pool hash"):
-        wave.send(call, keypair=SimpleNamespace(ss58_address="alice"))
+        wave.send(
+            call, keypair=SimpleNamespace(ss58_address="alice", public_key=bytes(32))
+        )
     assert not wave.pending
+
+
+def test_one_nonce_sequence_across_ss58_prefixes():
+    chain = Mock()
+    chain.get_account_nonce.return_value = 8
+    seen = []
+
+    def sign(*, keypair, nonce, **kwargs):
+        seen.append(nonce)
+        raw = bytes(keypair.public_key) + bytes([nonce])
+        return SimpleNamespace(data=SimpleNamespace(data=raw))
+
+    def submit(tx):
+        digest = blake2b(tx.data.data, digest_size=32).hexdigest()
+        return SimpleNamespace(extrinsic_hash="0x" + digest)
+
+    chain.create_signed_extrinsic.side_effect = sign
+    chain.submit_extrinsic.side_effect = submit
+    wave = cap.Wave(chain)
+    call = SimpleNamespace(
+        value={"call_module": "FlPow", "call_function": "close_audit_vote"}
+    )
+    bob = cap.key("Bob")
+    alias = cap.Keypair.create_from_uri("//Bob", ss58_format=42)
+    assert bob.ss58_address != alias.ss58_address and bob.public_key == alias.public_key
+    for pair in (bob, alias, cap.key("Charlie"), bob):
+        wave.send(call, keypair=pair)
+    assert seen == [8, 9, 8, 10]
+    assert chain.get_account_nonce.call_count == 2
 
 
 def test_no_synthetic_replay_or_latency_for_an_empty_draw():
