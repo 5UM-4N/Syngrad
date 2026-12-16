@@ -244,3 +244,30 @@ def test_missing_votes_cannot_release_barrier_or_create_verdict(evidence, case):
     chain.gate = False
     with pytest.raises(RuntimeError, match="lost the barrier"):
         evidence.observe()
+
+
+def test_dropout_waits_for_all_five_share_acknowledgements(dev, monkeypatch, capsys):
+    monkeypatch.setenv("SMOKE_REPLAY_CASE", "four")
+    monkeypatch.setenv("CHAIN_SIGNER_URI", "//One")
+    state = {"barrier_ready": False, "participants": range(5), "received": range(8)}
+    run = smoke.drop_after_setup(lambda client, **scope: state)
+    scope = dict(worker_id="smoke-worker-5", task_id=0, epoch=2, shard_index=0)
+    with pytest.raises(RuntimeError, match="incomplete"):
+        run(None, **scope)
+    state["barrier_ready"] = True
+    state["received"] = range(7)
+    with pytest.raises(RuntimeError, match="incomplete"):
+        run(None, **scope)
+    state["received"] = range(8)
+    with pytest.raises(RuntimeError, match="unexpected dropout"):
+        run(None, **dict(scope, epoch=3))
+    assert not capsys.readouterr().out
+    with pytest.raises(SystemExit) as stopped:
+        run(None, **scope)
+    assert stopped.value.code == 0
+    assert json.loads(capsys.readouterr().out) == {
+        "event": "offline_after_share_barrier",
+        "epoch": 2,
+        "holders": 5,
+        "received": 8,
+    }

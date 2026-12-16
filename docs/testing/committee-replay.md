@@ -25,10 +25,15 @@ SMOKE_STRICT_POTT=1 SMOKE_STRICT_DATA=replay SMOKE_REPLAY_CASE=honest \
 | Case | Condition | Required evidence |
 |---|---|---|
 | `honest` | Four sites train on one synthetic signal, a fifth on another. All use the declared learner. | A finalized MAD flag, five retained workers, seven signed votes per worker, 175 reexecuted steps, challenge expiry, five final passes, finalized checkpoint, loss and receipts. |
-| `four` | One assigned site never starts. Four submit and open. | Unscored MAD, 140 reexecuted steps, four final passes, checkpoint, loss and receipts. |
+| `four` | All five register and exchange signed shares. The fifth exits at the share barrier. Four submit and open. | Unscored MAD, 140 reexecuted steps, four final passes, checkpoint, loss and receipts. |
 | `invalid` | One local test optimizer applies a faulty post-step bias change. | Step mismatch in replay, final adverse verdict on the faulty worker, closed attempt and no checkpoint. |
 | `offline` | Three bonded processes go offline before voting. | Four positive reveals per audit fall short of quorum. All five digests were anchored. No worker verdict or penalty. The evidence deadline closes the attempt. |
 | `unavailable` | The readers have empty local replicas while workers publish and anchor as usual. | All seven voters explicitly abstain for each worker, five inconclusive outcomes, no worker fault, terminal timeout. |
+
+An assignee that never registers blocks the initial key roster. This is
+distinct from a dropout after all five have distributed their shares.
+The four-opener test preserves the roster requirement and verifies the
+fifth holder's barrier evidence before accepting four completion receipts.
 
 The standard strict test still checks a clean finish. Use
 `SMOKE_STRICT_DATA=diverse` for the original heterogeneous data without

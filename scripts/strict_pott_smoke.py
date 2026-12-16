@@ -151,7 +151,7 @@ def strict_cohort_ready(chain: SubstrateRPCClient, task_id: int, head: str) -> b
         fifth = Keypair.create_from_uri("//One").public_key
         assigned = {a for a in assigned if chain.account_pubkey(a) != fifth}
         if len(assigned) != 4:
-            raise RuntimeError("expected exactly one unstarted assigned worker")
+            raise RuntimeError("expected exactly one offline assigned worker")
     seen = set()
     for record in chain.list_commitments(task_id, block_hash=head):
         if record["epoch"] == 1:

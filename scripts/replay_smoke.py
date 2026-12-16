@@ -565,6 +565,32 @@ class ReplayEvidence:
         return True
 
 
+def drop_after_setup(prepare):
+    """Exit one local fixture after all five holders finish the share barrier."""
+
+    def run(client, **scope):
+        require_dev()
+        if (
+            replay_case() != "four"
+            or os.getenv("CHAIN_SIGNER_URI") != "//One"
+            or scope.get("worker_id") != "smoke-worker-5"
+            or (scope.get("task_id"), scope.get("epoch"), scope.get("shard_index"))
+            != (0, 2, 0)
+        ):
+            raise RuntimeError("unexpected dropout scope")
+        state = prepare(client, **scope)
+        if (
+            state["barrier_ready"] is not True
+            or len(state["participants"]) != 5
+            or len(state["received"]) != 8
+        ):
+            raise RuntimeError("incomplete five-worker threshold setup")
+        emit(event="offline_after_share_barrier", epoch=2, holders=5, received=8)
+        raise SystemExit(0)
+
+    return run
+
+
 def main() -> None:
     parser = argparse.ArgumentParser()
     parser.add_argument("role", choices=["voter", "worker", "pool"])
@@ -575,6 +601,17 @@ def main() -> None:
         from flchain_fl.worker import main as worker_main
 
         os.environ["WORKER_MODEL"] = register_fixture()
+        if replay_case() == "four" and os.getenv("WORKER_ID") == "smoke-worker-5":
+            from unittest.mock import patch
+
+            from flchain_fl.worker import AggregatorClient
+
+            with patch.object(
+                AggregatorClient,
+                "prepare_threshold_unmask",
+                drop_after_setup(AggregatorClient.prepare_threshold_unmask),
+            ):
+                raise SystemExit(worker_main())
         raise SystemExit(worker_main())
     if args.role == "pool":
         wait_for_pool()

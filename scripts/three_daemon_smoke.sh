@@ -509,10 +509,6 @@ if [[ "$EMPTY_EPOCH" != "1" ]]; then
 # reuse the old 0.04 setting: that was safe only for the retired p_min=3599
 # demo group. Epsilon depends on sigma rather than C, so the budget math above
 # is unchanged.
-if [[ "${SMOKE_STRICT_DATA:-}" == replay && "${SMOKE_REPLAY_CASE:-}" == four ]]; then
-  # All five are assigned. Only the first four submit and open this round.
-  WORKERS=4
-fi
 for ((i = 1; i <= WORKERS; i++)); do
   WORKER_STATE_DIR="$RUN_DIR/worker-state/worker-$i"
   start_daemon "worker-smoke-$i" \
@@ -771,6 +767,16 @@ fi
 if [[ "${SMOKE_STRICT_DATA:-}" == replay && "${SMOKE_REPLAY_CASE:-}" =~ ^(offline|unavailable|invalid)$ ]]; then
   echo "negative committee replay case verified"
   exit 0
+fi
+
+if [[ "${SMOKE_STRICT_DATA:-}" == replay && "${SMOKE_REPLAY_CASE:-}" == four ]]; then
+  # The fifth holder must have exchanged both share kinds with all four
+  # peers before going offline. Only the remaining four submit and open.
+  if ! grep -q '"event": "offline_after_share_barrier"' "$LOG_DIR/worker-smoke-5.log"; then
+    echo "missing fifth worker's threshold setup evidence" >&2
+    exit 1
+  fi
+  WORKERS=4
 fi
 
 # 7. Every completed round must leave verifiable protocol-6 completion evidence for
