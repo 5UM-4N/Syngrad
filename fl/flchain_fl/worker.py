@@ -4344,80 +4344,34 @@ class FLWorker:
                 continue
             if self._audit_opening_published(reveal):
                 continue
-            # P2b: attach the transcript opening for the steps the CHAIN
-            # selected. When that opening cannot be built the caller must
-            # NOT fall back to a DP-only envelope for a PoTT-bound audit:
-            # the verifier scores a bound-but-transcript-less reveal as
-            # MALFORMED — a hard finding that votes FAIL and slashes —
-            # while an absent reveal stays INCONCLUSIVE with committee
-            # abstention. Withholding the whole reveal is the strictly
-            # dominated-safe outcome for an honest worker here.
-            transcript = self._pott_audit_reveal(key[2], key[3])
-            reveal = self.audit_reveals[key]
-            material = self._audit_reveal_material(reveal)
-            if transcript is not None:
-                material["transcript"] = transcript
-
             context_reader = getattr(
                 self.chain_client, "get_audit_reveal_context", None
             )
-            v5 = (
-                callable(context_reader)
-                and self._prepared_audit_reveal_store is not None
-                and callable(getattr(store, "publish_encoded", None))
-            )
-            if v5:
+            context = None
+            if callable(context_reader):
+                if self._prepared_audit_reveal_store is None or not callable(
+                    getattr(store, "publish_encoded", None)
+                ):
+                    raise RuntimeError(
+                        "on-chain audit reveal publication requires a durable "
+                        "spool and raw write-once store"
+                    )
                 context = context_reader(task_id, worker, key[2], key[3])
                 if context is None:
-                    # Missing finalized beacon/policy/commitment state is
-                    # unknown, never permission to publish unbound bytes.
-                    if getattr(self, "_deployment_mode", "local") == "production":
-                        continue
-                    # Explicitly permissive dev/in-memory clients retain the
-                    # historical mailbox path until their fixture models the
-                    # full spec-36 context. This fallback is unreachable in
-                    # production and is not advertised as remotely anchored.
-                    v5 = False
-                else:
-                    if transcript is None and self._audit_is_pott_bound(
-                        key, context=context
-                    ):
-                        # A PoTT-bound audit answered without its transcript
-                        # is malformed evidence, not an inconclusive one.
-                        # Nothing may commit a digest and nothing may be
-                        # published; the audit resolves INCONCLUSIVE.
-                        print(
-                            json.dumps(
-                                {
-                                    "event": "pott_audit_reveal_withheld",
-                                    "epoch": key[2],
-                                    "shard_index": key[3],
-                                    "reason": "transcript_unavailable_for_bound_audit",
-                                }
-                            ),
-                            flush=True,
-                        )
-                        continue
-                    if self._publish_chain_anchored_audit_reveal(
-                        store, key, material, context
-                    ):
-                        published += 1
+                    # An anomaly can queue a new audit before the delayed
+                    # beacon is final. A legacy write here would tombstone the
+                    # journal and prevent the later chain-bound publication.
                     continue
-
-            if getattr(self, "_deployment_mode", "local") == "production":
+            elif getattr(self, "_deployment_mode", "local") == "production":
                 raise RuntimeError(
                     "production audit reveal publication requires protocol-V5 "
                     "finalized context, durable spool and raw write-once store"
                 )
 
-            # Legacy/local protocol-3 mailbox path. Production spec 36 always
-            # has the V5 chain/spool/raw-store interfaces above; retaining the
-            # old path keeps dependency-light unit and development clients
-            # usable without pretending their reveal is remotely anchored.
-            if transcript is None and self._audit_is_pott_bound(key):
-                # Same strictly-dominated outcome as the v5 branch: the
-                # commitment advertised a transcript, so a reveal without it
-                # is MALFORMED evidence rather than an abstention.
+            # A PoTT-bound opening with no transcript is malformed evidence.
+            # Withhold it so that the committee can abstain on absent data.
+            transcript = self._pott_audit_reveal(key[2], key[3])
+            if transcript is None and self._audit_is_pott_bound(key, context=context):
                 print(
                     json.dumps(
                         {
@@ -4430,6 +4384,17 @@ class FLWorker:
                     flush=True,
                 )
                 continue
+            if context is not None:
+                material = self._audit_reveal_material(self.audit_reveals[key])
+                if transcript is not None:
+                    material["transcript"] = transcript
+                if self._publish_chain_anchored_audit_reveal(
+                    store, key, material, context
+                ):
+                    published += 1
+                continue
+
+            # Protocol-3 local mailboxes have no chain context API.
             self._prepare_audit_disclosure(key, transcript)
             # Preparing the disclosure journal replaces the in-memory mapping,
             # so build the public material from the refreshed entry.

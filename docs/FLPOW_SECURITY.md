@@ -507,6 +507,11 @@ tagged `flchain-dp-audit-reveal-v3` envelope. The worker sr25519-signs canonical
 bytes under `FLCHAIN-AUDIT-REVEAL-ENVELOPE-V2`; those bytes bind the chain
 genesis, raw worker account, audit key, stored beacon/leaf count, selected
 steps, exact integer audit policy and every commitment root needed for replay.
+Anomaly selection can populate `PendingAudits` before the delayed beacon
+is final. A V5 worker waits for the complete finalized context even on a
+development chain. It cannot consume the journal by posting an unbound
+opening to a legacy mailbox while it waits. A missing durable spool or
+raw write-once interface stops publication.
 Before any network write the worker fsyncs that one encoded envelope and its
 SHA-256 digest. FlPow call 19 accepts a first digest only from the audited
 worker, only for a fully bound pending audit before

@@ -32,6 +32,9 @@ wire fields, receipt or signature/proof domains. FL stays at 14. The
   its original journals before the cutover. Do not rename, discard or sign
   another envelope for an already anchored digest. Recompute the runtime
   fingerprint with the upgraded client before provisioning fresh tasks.
+* A client with a V5 context reader now waits for the finalized beacon even
+  in development. Configure the durable spool and raw write-once store.
+  Protocol-3 test mailboxes must explicitly omit the V5 context reader.
 
 ### Upgrade procedure
 
