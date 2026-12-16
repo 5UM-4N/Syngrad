@@ -1251,9 +1251,10 @@ can tolerate later charges. A missing or regressed local accountant parks
 the update. This does not protect against rollback of the entire host.
 
 The SDK defaults to read-only recovery. With an explicitly configured
-batch relay the worker can request one recovery single. It first checks
-the current finalized task epoch, shard assignment, VRF key, commitment
-page and deduplication bit at one head. It requires the original private
+batch relay the worker can request one recovery single. Live relay timeout,
+VRF retries and restart recovery all check the current task epoch, a unique
+shard assignment, VRF key, commitment page and deduplication bit at one
+finalized head before single submission. Recovery requires the original private
 opening, DP policy and any bound transcript and update. The sender
 durably claims the retry before sending. A missing response keeps the
 record parked until an exact finalized match. Neither the single nor a

@@ -267,6 +267,7 @@ def test_batch_with_runtime_metadata(worker, tmp_path):
 )
 def test_finality_and_single_fallback(worker, mode):
     client, payload = worker
+    recovery_fixture(worker)
     record = client._commitment_payload(42, payload)
     client.batch_relay = Mock(
         return_value="sent" if mode in ("included", "timeout") else None
@@ -276,9 +277,9 @@ def test_finality_and_single_fallback(worker, mode):
         client.get_vector_commitment.return_value = record
     if mode == "lost":
         client.batch_relay.side_effect = TimeoutError()
-        client.get_vector_commitment.side_effect = [None, record]
+        client.list_commitments.return_value = [record]
     if mode == "race":
-        client.get_vector_commitment.side_effect = [None, None, record]
+        client.get_vector_commitment.side_effect = [None, record]
         client._submit_call.side_effect = ConnectionError()
     if mode == "timeout":
         client._wait_for_finalized_vector_commitment.side_effect = [
@@ -429,3 +430,59 @@ def test_signed_restart_refuses_ambiguity_and_changed_business_fields(worker, is
     with pytest.raises((ValueError, RuntimeError, ConnectionError)):
         client.reconcile_batch_leaf(leaf, **args)
     assert client._submit_call.call_count == int(issue == "lost-receipt")
+
+@pytest.mark.parametrize("relay", [True, False], ids=["lost-reply", "vrf-retry"])
+@pytest.mark.parametrize(
+    "issue",
+    [
+        "submitted",
+        "unknown",
+        "missing-assignment",
+        "duplicate-assignment",
+        "wrong-task",
+        "old-epoch",
+        "frozen-task",
+        "changed-vrf",
+        "rpc",
+        "conflict",
+    ],
+)
+def test_live_single_requires_finalized_eligibility(worker, relay, issue):
+    client, _, record, _, reads = recovery_fixture(worker)
+    payload = worker[1]
+    payload["offer_to_batch"] = relay
+    client.batch_relay = Mock(side_effect=TimeoutError("lost reply"))
+    if issue == "submitted":
+        reads["FlPow", "SubmittedCommitments"] = True
+    elif issue == "unknown":
+        reads["FlPow", "SubmittedCommitments"] = None
+    elif issue == "missing-assignment":
+        reads["TaskRegistry", "TaskAssignments"] = []
+    elif issue == "duplicate-assignment":
+        reads["TaskRegistry", "TaskAssignments"] *= 2
+    elif issue == "wrong-task":
+        reads["TaskRegistry", "TaskAssignments"][0]["task_id"] = 43
+    elif issue == "old-epoch":
+        reads["TaskRegistry", "Tasks"]["epoch"] = 8
+    elif issue == "frozen-task":
+        reads["TaskRegistry", "Tasks"]["status"] = "Paused"
+    elif issue == "changed-vrf":
+        if relay:
+
+            def rotate_key(_leaf):
+                reads["FlPow", "WorkerRecords"] = {"vrf_public_key": h(51)}
+                raise TimeoutError("key rotated")
+
+            client.batch_relay.side_effect = rotate_key
+        else:
+            reads["FlPow", "WorkerRecords"] = {"vrf_public_key": h(51)}
+    elif issue == "rpc":
+        client.list_commitments.side_effect = ConnectionError("unavailable")
+    elif issue == "conflict":
+        client.list_commitments.return_value = [dict(record, dp_sigma_quantized=1)]
+    with pytest.raises((RuntimeError, ConnectionError)):
+        client.submit_commitment(42, payload)
+    client.list_commitments.assert_called_once_with(42, block_hash="finalized", epoch=7)
+    assert client.batch_relay.call_count == int(relay)
+    client._submit_call.assert_not_called()
+    client._wait_for_finalized_vector_commitment.assert_not_called()

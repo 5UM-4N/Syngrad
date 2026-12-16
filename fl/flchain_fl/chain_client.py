@@ -2566,6 +2566,66 @@ class SubstrateRPCClient:
         )
         return self._submit_call(call, keypair=self._signer)
 
+    def _batch_fallback_state(
+        self,
+        task_id: int,
+        *,
+        worker_identity: bytes,
+        epoch: int,
+        shard_index: int,
+        vrf_public_key: bytes,
+    ) -> dict[str, Any] | None:
+        """Return an existing record or prove this owner may try a single.
+
+        Relay timeout, decoded VRF retries and process recovery all need
+        the same finalized snapshot. A missing page alone is insufficient.
+        """
+        head = self._get_finalized_head_hash()
+        record = _find_vector_commitment(
+            self.list_commitments(task_id, block_hash=head, epoch=epoch),
+            worker_identity=worker_identity,
+            epoch=epoch,
+            shard_index=shard_index,
+        )
+        if record is not None:
+            return record
+
+        def read(module, item, params):
+            return self._query_value(module, item, params, block_hash=head)
+
+        task = read("TaskRegistry", "Tasks", [task_id])
+        roster = read("TaskRegistry", "TaskAssignments", [task_id])
+        worker = read("FlPow", "WorkerRecords", [self.account_id])
+        seen = read(
+            "FlPow",
+            "SubmittedCommitments",
+            [self.account_id, task_id, epoch, shard_index],
+        )
+        if (
+            seen is not False
+            or not task
+            or task["status"] != "Assigned"
+            or type(task["epoch"]) is not int
+            or task["epoch"] != epoch
+            or not roster
+            or sum(
+                type(a["task_id"]) is int
+                and a["task_id"] == task_id
+                and type(a["shard_index"]) is int
+                and a["shard_index"] == shard_index
+                and _account_identity_bytes(a["worker_id"]) == worker_identity
+                for a in roster
+            )
+            != 1
+            or not worker
+            or len(vrf_public_key) != 32
+            or not any(vrf_public_key)
+            or _strict_hash32_bytes(worker["vrf_public_key"], field="vrf_public_key")
+            != vrf_public_key
+        ):
+            raise ConnectionError("cannot establish single-submit eligibility")
+        return None
+
     def reconcile_batch_leaf(
         self,
         leaf: dict[str, Any],
@@ -2599,43 +2659,10 @@ class SubstrateRPCClient:
         if record is None:
             if prepare_retry is None:
                 raise ConnectionError("no finalized record for the signed batch")
-            head = self._get_finalized_head_hash()
-            record = _find_vector_commitment(
-                self.list_commitments(task_id, block_hash=head, epoch=epoch), **scope
+            record = self._batch_fallback_state(
+                task_id, vrf_public_key=vrf_public_key, **scope
             )
             if record is None:
-
-                def read(module, item, params):
-                    return self._query_value(module, item, params, block_hash=head)
-
-                task = read("TaskRegistry", "Tasks", [task_id])
-                roster = read("TaskRegistry", "TaskAssignments", [task_id])
-                worker = read("FlPow", "WorkerRecords", [self.account_id])
-                seen = read(
-                    "FlPow",
-                    "SubmittedCommitments",
-                    [self.account_id, task_id, epoch, shard_index],
-                )
-                if (
-                    seen is not False
-                    or not task
-                    or task["status"] != "Assigned"
-                    or task["epoch"] != epoch
-                    or not roster
-                    or not any(
-                        a["task_id"] == task_id
-                        and a["shard_index"] == shard_index
-                        and _account_identity_bytes(a["worker_id"]) == identity
-                        for a in roster
-                    )
-                    or not worker
-                    or not any(vrf_public_key)
-                    or _strict_hash32_bytes(
-                        worker["vrf_public_key"], field="vrf_public_key"
-                    )
-                    != vrf_public_key
-                ):
-                    raise ConnectionError("cannot establish single-submit eligibility")
                 proof = _encode_vrf_output(prepare_retry())
                 call = self._substrate.compose_call(
                     call_module="FlPow",
@@ -2710,10 +2737,13 @@ class SubstrateRPCClient:
                     record = None
                 if matches(record):
                     return "batch-finalized"
-            # A lost response does not imply rejection. An RPC error here
-            # propagates and keeps the durable journal in submitting state.
-            if matches(self.get_vector_commitment(task_id, **scope)):
-                return "recovered-finalized"
+
+        # A lost response does not imply rejection. Keep the durable intent
+        # parked if the finalized state cannot confirm eligibility.
+        if matches(
+            self._batch_fallback_state(task_id, vrf_public_key=vrf_public_key, **scope)
+        ):
+            return "recovered-finalized"
 
         # Only this worker can sign its single submission. A stale VRF is
         # re-signed by the worker's existing bounded retry loop.
