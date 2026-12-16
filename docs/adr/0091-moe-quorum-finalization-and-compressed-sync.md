@@ -14,9 +14,11 @@ The goal is that ordinary participants, many with home links well below
 reference configuration is the one used for the audit estimates: 4995 expert
 groups of 201,277,440 trainable parameters, 5 replicas per group, 500 local
 steps of 65,536 tokens per round, a 25 % audit rate and a 7-member committee.
-A round takes at least about 55 minutes, because the chain needs that long to
-include the round's 24,975 commitments; an RTX 4090 trains a round in about
-30 minutes.
+Separate submission, steady-state processing and finality. The proposed
+batch pricing gives roughly 18 minutes of normal transaction work per
+24,975 commitments including uncontested cleanup (full batches, 25% sampled).
+An individual determinate audit takes at least 805 blocks to settle without
+challenge. These can overlap. Neither figure sets the network window.
 
 Estimated traffic per round, at 80 % of the nominal link rate (minutes):
 
@@ -85,19 +87,27 @@ for three rules:
   obligation under ADR 0090.
 * In a finalized round, keepers are paid `R`. A **late member** is paid nothing
   and **not slashed**; its pseudo-gradient is not merged.
-* If fewer than `k` members kept, the round is **released** exactly as in
-  ADR 0090: keepers are paid `κ = R`, stallers are slashed `π`, the remainder
-  goes to the treasury.
-* A member that posted a commitment and is selected for audit owes its
-  openings whether or not it was late. Missing them is the withholding slash
-  (ADR 0056), so lateness never hides a commitment from audit.
+* On release follow ADR 0090. Only proven attributable stalls after appeal
+  are chargeable. Compensation is capped by collections and the freeze.
+  Payment on success still requires the full contribution loop. Verify the
+  unique receipted set, token weights and omissions before finalizing. Three
+  receipts alone do not establish validity or enable five-opening MAD.
+* Audit obligations survive lateness. An unavailable prerequisite or
+  inconclusive replay cannot establish withholding by itself.
 
 ### 2. Compressed pseudo-gradients with error feedback
 
 * A trainer sends `m = Q(x + e)`, where `x` is its pseudo-gradient, `e` its
   residual and `Q` a deterministic quantizer (int8 with one fp16 scale per 256
-  values; int4 with one per 64 for the slowest tier). It keeps
-  `e' = x + e − m` as derived state for the next round.
+  values or int4 with one per 64). Persist the prior and staged residual
+  `e' = x + e − m` with the signed round and payload. Retry the same bytes.
+  Commit once on finalized adoption only. On exclusion or release retain
+  the prior state, including across restarts. Rejoin from the last accepted
+  base or explicitly rebase and record a reset after an expert change.
+  The telescoping proof covers the unweighted adopted sequence only.
+  Variable token weights leave interior terms (see the counterexample).
+  Bound their effect and test dropout/rejoin before claiming convergence.
+
 * `m` and `e'` are deterministic functions of committed data, so they are
   sampled as audit sites like any other tensor in the trace.
 
@@ -112,9 +122,11 @@ for three rules:
   reduce-scatter (each replica sends and receives 1.6 payloads, no heavy node)
   is the fallback when no fast leader is available; it is paced by the slowest
   replica.
-* The round leaves at least 20 minutes of network window. The suggested
-  trainer minimum is 3 Mbit/s uplink (int8 in about 11 minutes); 1 Mbit/s
-  needs int4 (about 18 minutes).
+* Use effective B = 0.8 times nominal uplink. With a 1,200 second window,
+  μ = 3 and decimal MB, nominal Mbit/s must reach 3 × 8 × S / (0.8 × 1200).
+  That gives 5.075 for int8 and 2.675 for int4. At 3 and 1 Mbit/s respectively
+  extend the windows to at least 33 min 50 s and 53 min 30 s. Add audit,
+  protocol and relay traffic before admission.
 
 ## Guarantees (proved)
 
@@ -160,12 +172,16 @@ for three rules:
 
 ## Consequences
 
-* With `q = 10 %` per replica, landed rounds rise from 59 % to 99 %, and the
-  honest participation bar relaxes from `c/R < 0.5` to `c/R < 0.9`.
-* Forced release needs `n − k + 1` stalling seats (3 of 5) instead of one,
-  and each still pays `π`.
-* Trainer uplink requirement falls to about 3 Mbit/s; leaders still need fast
-  links, or the network falls back to reduce-scatter.
+* With independent 10% lateness, three of five land with probability
+  99.144%. Conditional on my delay, release occurs with probability
+  (1 + 4 × 9 + 6 × 81) / 10000 = 5.23%. Under full attribution and
+  compensation and π = 4R, require c/R < 0.9 − 0.1 × 0.0523 × 4 = 0.87908.
+  The 0.9 threshold assumes zero conditional releases. Perfectly correlated
+  delays reduce the threshold to 0.5 under the same charging assumption.
+  Measure common outages separately and apply ADR 0090 attribution.
+* Forced release takes three of five absent seats. Leaders still need fast
+  links or a separately budgeted reduce-scatter.
+
 * Implementing this needs runtime work (quorum tracking, receipt-based merge
   obligations, quantized sync, bandwidth tiers), to be specified in a later ADR
   with a spec bump.

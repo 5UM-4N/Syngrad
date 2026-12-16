@@ -317,6 +317,30 @@ theorem tier_deadline_met (S B W a μ : Nat) (hμ : 0 < μ)
       _ = μ * (a * W) := Nat.mul_assoc μ a W
   exact Nat.le_of_mul_le_mul_left h hμ
 
+/-- Given our own delay, at most two of four peers arrive. Each arrives
+    independently with probability 9/10. A shared outage can instead make
+    the conditional release probability one. -/
+theorem conditional_release_example :
+    1 + 4 * 9 + 6 * 9^2 = (523 : Nat) ∧
+    0 < honestPayoffQ 1000 523 100000 400000 87907 ∧
+    honestPayoffQ 1000 523 100000 400000 87908 = 0 ∧
+    honestPayoffQ 1000 10000 100000 400000 87907 < 0 := by decide
+
+/-- Resolve the staged residual once using the finalized inclusion record. -/
+def resolveResidual (included : Bool) (prior staged : Int) : Int :=
+  if included then staged else prior
+
+theorem dropped_retry (prior staged : Int) :
+    resolveResidual false (resolveResidual false prior staged) staged = prior := rfl
+
+/-- A residual of one carried to a second step cancels for equal weights only. -/
+theorem variable_weight_counterexample :
+    (1 : Int) * (1 - 0) + 2 * (0 - 1) ≠ 0 := by decide
+
+#print axioms conditional_release_example
+#print axioms dropped_retry
+#print axioms variable_weight_counterexample
+
 end FlchainFormal.Bandwidth
 
 section Axioms
