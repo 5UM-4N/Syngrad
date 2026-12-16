@@ -39,8 +39,12 @@ class _Substrate:
         }
         return data.get((module, storage_function), _Value(None))
 
-    def query_map(self, *, module, storage_function):
+    def query_map(self, *, module, storage_function, **options):
         data = {
+            ("FlPow", "VerifiedCommitments"): [(_Value(1), _Value([{"epoch": 3}]))],
+            ("FlPow", "ArchivedCommitmentPages"): [
+                ((_Value(1), _Value(2)), _Value([{"epoch": 2}]))
+            ],
             ("TaskRegistry", "WorkerCapabilities"): [
                 (_Value("alice"), _Value({"active": True}))
             ],

@@ -1,5 +1,8 @@
 #![cfg_attr(not(feature = "std"), no_std)]
 
+#[cfg(feature = "runtime-benchmarks")]
+mod benchmarking;
+
 mod scheduler;
 
 #[cfg(test)]
@@ -235,6 +238,10 @@ pub mod pallet {
         /// Independent population bound. All eligible accounts participate in matching.
         #[pallet::constant]
         type MaxActiveWorkers: Get<u32>;
+
+        /// Backlog capacity is independent of both placements and page size.
+        #[pallet::constant]
+        type MaxPendingTasksPerEpoch: Get<u32>;
 
         /// Maximum number of complete matching attempts per permissionless call.
         #[pallet::constant]
@@ -482,14 +489,14 @@ pub mod pallet {
     pub type ActiveWorkers<T: Config> =
         StorageValue<_, BoundedVec<T::AccountId, T::MaxActiveWorkers>, ValueQuery>;
 
-    /// Bounded task index by target epoch. Epoch hooks read only this prefix.
+    /// Bounded queue by target epoch. Only one page is matched per crank.
     #[pallet::storage]
     #[pallet::getter(fn pending_tasks_by_epoch)]
     pub type PendingTasksByEpoch<T: Config> = StorageMap<
         _,
         Blake2_128Concat,
         u32,
-        BoundedVec<TaskId, T::MaxAssignmentsPerTask>,
+        BoundedVec<TaskId, T::MaxPendingTasksPerEpoch>,
         ValueQuery,
     >;
 
@@ -2885,7 +2892,7 @@ pub mod pallet {
             queue.rotate_left(limit);
             PendingTasksByEpoch::<T>::insert(
                 epoch,
-                BoundedVec::<TaskId, T::MaxAssignmentsPerTask>::truncate_from(queue),
+                BoundedVec::<TaskId, T::MaxPendingTasksPerEpoch>::truncate_from(queue),
             );
             let mut tasks_assigned = 0u32;
 

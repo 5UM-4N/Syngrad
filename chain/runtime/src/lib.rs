@@ -605,6 +605,7 @@ impl pallet_task_registry::Config for Runtime {
     // The population, a single task, and each scheduler dispatch have
     // independent ceilings. 64 groups × 5 accounts, 16 shards × 5 slots.
     type MaxActiveWorkers = ConstU32<320>;
+    type MaxPendingTasksPerEpoch = ConstU32<64>;
     type MaxTasksPerAssignmentCall = ConstU32<8>;
     type MaxAssignmentsPerTask = ConstU32<80>;
     type MinWorkersPerShard = ConstU32<5>;
@@ -1244,6 +1245,7 @@ mod benches {
     frame_benchmarking::define_benchmarks!(
         [pallet_dpos, Dpos]
         [pallet_fl_pow, FlPow]
+        [pallet_task_registry, TaskRegistry]
         [pallet_aggregation, Aggregation]
     );
 }
@@ -1773,6 +1775,50 @@ mod tests {
     }
 
     #[test]
+    fn capacity_upgrade_hooks_converge_on_drained_legacy_state() {
+        use super::pallet_fl_pow;
+        use frame_support::traits::{Hooks, StorageVersion};
+        use sp_runtime::StateVersion;
+
+        // Simulate the old storage markers, including the pre-55 queue
+        // and the pre-56 verifier index. No live assignment is rewritten.
+        let mut roots = Vec::new();
+        for stepped in [false, true] {
+            new_test_ext().execute_with(|| {
+                StorageVersion::new(0).put::<FlPow>();
+                flchain_task_registry::VerifierFingerprintIndexBuilt::<Runtime>::kill();
+                let worker = account(44);
+                fund(&worker, 1_000_000);
+                assert_ok!(TaskRegistry::register_worker(
+                    RuntimeOrigin::signed(worker.clone()),
+                    48,
+                    2500,
+                    9500,
+                    1
+                ));
+                if stepped {
+                    let _ = <FlPow as Hooks<_>>::on_runtime_upgrade();
+                    let _ = <TaskRegistry as Hooks<_>>::on_runtime_upgrade();
+                }
+                let _ = <FlPow as Hooks<_>>::on_runtime_upgrade();
+                let _ = <TaskRegistry as Hooks<_>>::on_runtime_upgrade();
+                assert_eq!(StorageVersion::get::<FlPow>(), StorageVersion::new(1));
+                assert!(flchain_task_registry::VerifierFingerprintIndexBuilt::<
+                    Runtime,
+                >::get());
+                assert_eq!(TaskRegistry::active_workers().as_slice(), &[worker]);
+                assert!(pallet_fl_pow::ArchivedCommitmentEpochs::<Runtime>::get(0).is_empty());
+                let root = sp_io::storage::root(StateVersion::V1);
+                let _ = <FlPow as Hooks<_>>::on_runtime_upgrade();
+                let _ = <TaskRegistry as Hooks<_>>::on_runtime_upgrade();
+                assert_eq!(root, sp_io::storage::root(StateVersion::V1));
+                roots.push(root);
+            });
+        }
+        assert_eq!(roots[0], roots[1]);
+    }
+
+    #[test]
     fn full_scheduler_page_fits_eighty_slots_with_320_registered_workers() {
         new_test_ext().execute_with(|| {
             fund(&account(9), 1_000_000);
@@ -1827,6 +1873,17 @@ mod tests {
                     10_000,
                 ));
             }
+            use frame_support::dispatch::GetDispatchInfo;
+            let call = super::RuntimeCall::TaskRegistry(
+                flchain_task_registry::Call::auto_assign_epoch_tasks {
+                    epoch: 1,
+                    max_tasks: u32::MAX,
+                },
+            );
+            std::println!(
+                "full scheduler page charge: {:?}",
+                call.get_dispatch_info().call_weight
+            );
             let started = std::time::Instant::now();
             assert_ok!(TaskRegistry::auto_assign_epoch_tasks(
                 RuntimeOrigin::signed(account(9)),

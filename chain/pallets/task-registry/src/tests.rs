@@ -113,6 +113,7 @@ impl crate::Config for Test {
     type MaxModelNameLen = ConstU32<32>;
     type MaxCrtPrimes = ConstU32<8>;
     type MaxActiveWorkers = ConstU32<8>;
+    type MaxPendingTasksPerEpoch = ConstU32<8>;
     type MaxTasksPerAssignmentCall = ConstU32<2>;
     type MaxAssignmentsPerTask = ConstU32<8>;
     type MinWorkersPerShard = ConstU32<1>;
@@ -162,7 +163,7 @@ fn v2_sketch_config() -> SketchConfig {
     }
 }
 
-fn new_test_ext() -> sp_io::TestExternalities {
+pub(crate) fn new_test_ext() -> sp_io::TestExternalities {
     RewardsActive::set(true);
     COMPLETION_DRAINED.with(|value| *value.borrow_mut() = true);
     COMPLETION_OBSERVER_REJECTS.with(|value| *value.borrow_mut() = false);

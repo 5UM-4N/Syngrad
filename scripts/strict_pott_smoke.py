@@ -94,8 +94,8 @@ def strict_cohort_ready(chain: SubstrateRPCClient, task_id: int, head: str) -> b
         "TaskRegistry", "TaskAssignments", [task_id], block_hash=head
     )
     assigned = {str(a["worker_id"]) for a in assignments if a["shard_index"] == 0}
-    if len(assigned) != 3:
-        raise RuntimeError("strict smoke requires three assigned workers")
+    if len(assigned) != 5:
+        raise RuntimeError("strict smoke requires five assigned workers")
     seen = set()
     for record in chain.list_commitments(task_id, block_hash=head):
         if record["epoch"] == 1:

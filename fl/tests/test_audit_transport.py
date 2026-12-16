@@ -791,6 +791,9 @@ class _EmptyEpochChain:
         }[(pallet, storage)]
 
     def _constant(self, pallet, name, *, default, required, block_hash):
+        if name == "PruneRetentionEpochs":
+            assert pallet == "FlPow" and required and block_hash == self.head
+            return 2
         assert (pallet, name) == ("FlPow", "EmptyEpochGraceBlocks")
         assert required and block_hash == self.head
         return self.grace
@@ -1451,3 +1454,36 @@ def test_a_failed_publish_is_not_charged(tmp_path):
     assert worker.dp_accountant.audit_disclosure.disclosed_records == 0
     # Evidence retained for the retry.
     assert ("5Signer", TASK_ID, 4, 1) in worker.audit_reveals
+
+
+def test_history_pruning_retries_pinned_pages_independently_of_reward_settlement():
+    chain = _EmptyEpochChain()
+    chain.task["epoch"] = 3
+    chain.block = 100
+    original = chain._query_value
+
+    def query(pallet, storage, params=None, *, block_hash=None):
+        assert block_hash == chain.head
+        if storage == "ArchivedCommitmentEpochs":
+            return [2, 1]
+        if storage == "AuditResults":
+            return [{"epoch": 1}]
+        return original(pallet, storage, params, block_hash=block_hash)
+
+    chain._query_value = query
+    calls = []
+    chain.prune_verified_commitments = lambda t, before_epoch: calls.append(("page", t, before_epoch))
+    chain.prune_audit_results = lambda t, before_epoch: calls.append(("audit", t, before_epoch))
+    pruner = auditor_settle_loop.HistoryPruner(TASK_ID)
+    pruner.run_once(chain)
+    assert not calls
+    chain.task["epoch"] = 4
+    pruner.run_once(chain)
+    pruner.run_once(chain)
+    assert calls == [("page", TASK_ID, 2), ("audit", TASK_ID, 2)]
+    chain.block += 20
+    pruner.run_once(chain)
+    assert len(calls) == 4
+    chain.task["epoch"] = 5
+    pruner.run_once(chain)
+    assert calls[-2:] == [("page", TASK_ID, 3), ("audit", TASK_ID, 3)]

@@ -153,6 +153,7 @@ def test_spec58_runtime_and_python_floor_require_protocol_v14():
     assert manifest["max_verified_commitments_per_epoch"] == 80
     assert manifest["max_active_workers"] == 320
     assert manifest["max_tasks_per_assignment_call"] == 8
+    assert manifest["max_pending_tasks_per_epoch"] == 64
     assert manifest["max_archived_commitment_epochs"] == 3
     assert manifest["max_task_audit_entries"] == 320
     # ADR 0050: hardware-class-scoped assignment and committees.

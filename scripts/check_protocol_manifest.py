@@ -308,6 +308,7 @@ def extract_runtime() -> dict[str, Any]:
         "max_assignments_per_task": max_assignments_per_task,
         "max_verified_commitments_per_epoch": max_verified_commitments,
         "max_tasks_per_assignment_call": page_size,
+        "max_pending_tasks_per_epoch": capacity("MaxPendingTasksPerEpoch"),
         "max_active_workers": active,
         "max_archived_commitment_epochs": archived,
         "max_task_audit_entries": audits,
