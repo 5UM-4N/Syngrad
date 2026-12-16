@@ -30,7 +30,7 @@ on:
   workflow_dispatch:
     inputs:
       signed_capacity:
-        description: "Also run the signed admission, scheduling and unchallenged settlement trials"
+        description: "Also run signed admission, scheduling, settlement and challenge trials"
         type: boolean
         default: false
       committee_replay:
@@ -273,6 +273,7 @@ jobs:
         include:
           - {case: handoff, workers: 5, batch: 0}
           - {case: scheduling, workers: 320, batch: 0}
+          - {case: challenge, workers: 20, batch: 20}
           - {case: capacity, workers: 80, batch: 0}
           - {case: capacity, workers: 80, batch: 32}
           - {case: capacity, workers: 320, batch: 32}
@@ -312,10 +313,14 @@ jobs:
           LEAVES: ${{ matrix.batch }}
         run: |
           set -euo pipefail
-          args=(--case "$MODE" --workers "$WORKERS")
-          if [[ "$MODE" == capacity ]]; then args+=(--batch-size "$LEAVES"); fi
-          .venv/bin/python -m scripts.signed_capacity "${args[@]}" \
-            --node "$GITHUB_WORKSPACE/smoke-build/flchain-node" --output "$RUNNER_TEMP/summary"
+          common=(--node "$GITHUB_WORKSPACE/smoke-build/flchain-node" --output "$RUNNER_TEMP/summary")
+          if [[ "$MODE" == challenge ]]; then
+            .venv/bin/python -m scripts.rehearse_challenge "${common[@]}"
+          else
+            args=(--case "$MODE" --workers "$WORKERS")
+            if [[ "$MODE" == capacity ]]; then args+=(--batch-size "$LEAVES"); fi
+            .venv/bin/python -m scripts.signed_capacity "${args[@]}" "${common[@]}"
+          fi
       - name: Preserve finalized evidence only
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:

@@ -1,7 +1,9 @@
 # Signed commitment and audit measurements
 
-These tests cover admission, delayed selection and **unchallenged** audit
-settlement on spec 58 / FL 14. They do not train a distributed expert,
+The main matrix covers admission, delayed selection and **unchallenged**
+audit settlement on spec 58 / FL 14. Two separate exercises cover a
+contested verdict and a controlled stream of overlapping tasks.
+These tests do not train a distributed expert,
 establish a WAN capacity target, or settle a training reward. For the
 threshold data plane and the gate between replay and aggregation, run
 [the committee exercise](committee-replay.md) separately. See
@@ -25,6 +27,9 @@ python -m scripts.signed_capacity --node "$node" --case handoff --workers 5 --ou
 python -m scripts.signed_capacity --node "$node" --case scheduling --workers 320 --output evidence/queue
 python -m scripts.signed_capacity --node "$node" --workers 80 --batch-size 0 --output evidence/single
 python -m scripts.signed_capacity --node "$node" --workers 80 --batch-size 32 --output evidence/batch
+python -m scripts.rehearse_challenge --node "$node" --output evidence/challenge
+# Longer local experiment, outside the regular smoke matrix
+python -m scripts.staggered_load --node "$node" --mode both --output evidence/staggered
 ```
 
 The harness has no endpoint option. It runs private development nodes,
@@ -34,7 +39,8 @@ separate VRF, accountant, transcript, opening and prepared update. Root
 is used only to initialize development worker records. The operator uses
 ordinary signed calls for assignments and finalization. Both strict flags
 and the reward halt must be true. Private data stays in a temporary
-directory. Only `enroll.json` and `evidence.json` go to the output.
+directory. Each case writes an enrollment summary and public observations.
+The workflow uploads only `enroll.json` and `evidence.json`.
 
 Use one clean distribution across all runs. The fingerprint covers raw
 bytes of Python sources. Line-ending conversion alone can split otherwise
@@ -110,9 +116,11 @@ but run in one Python process. These measurements include that bottleneck.
   time spent sending the rest of the wave and reading finalized receipts.
 * Sum normal reference time over single or batch admission, digest,
   committed, revealed, close and finalize. Divide by 10^9 for charged
-  milliseconds. Report mandatory block weight separately. It includes
-  other initialization work too. Neither counter is measured wall time.
-  The 750 ms normal-call budget does not apply to the mandatory weight.
+  milliseconds of weight. Report mandatory weight separately. It includes
+  other hooks such as idle work and session rotation. On this runtime
+  report the entire rotation block (every 200th height) separately when
+  comparing selection windows. Neither counter is measured wall time.
+  The 750 ms normal-call budget does not apply to mandatory weight.
 * Reconstruct collateral in finalized event order and verify against the
   keyed stakes, named reserves, open work and committee liability counts.
   `peak_locked` is in native smallest balance units. Selected and unselected
@@ -120,5 +128,46 @@ but run in one Python process. These measurements include that bottleneck.
   A selected release must match the final verdict height. A provisional
   vote, a pool acknowledgement or a local timeout cannot release a stake.
   Completion here stops at audit closure. Issuing rewards, the full model
-  checkpoint, independent challengers and steady multi-round traffic are
-  outside this measurement.
+  checkpoint and multi-round training are outside this measurement.
+
+## Independent challenge
+
+The optional Linux matrix also runs `scripts.rehearse_challenge`. Twenty
+workers submit one batch. A nonempty draw requires full initial replay.
+The seven original voters retain their liabilities across the provisional
+verdict. At 21 bonded identities, use one of the remaining 14 as the
+challenger. The signed call must fail with `ChallengeCommitteeUnavailable`.
+Check the exact transaction hash, dispatch error, retained evidence, empty
+challenge queue and attempt count. A missing or unrelated rejection fails
+the exercise.
+
+Add a 22nd compatible verifier. Require 14 independent second votes with
+all five selected steps replayed by each reviewer. Compare account keys
+across both rosters, challenger and worker. Verify the upheld result, the
+challenger's reduced named reserve, removal from the eligible fingerprint
+bucket, liability and collateral cleanup and re-entry after topping up.
+This fixture places the worker outside the verifier pool. A worker who
+also occupied a distinct eligible seat could require 23 identities.
+One operator on one host cannot establish organizational independence.
+
+## Staggered traffic
+
+The local `both` run creates 32 tasks with 10 workers each, verifies 320
+distinct owners and forks the closed enrollment database into two private
+copies. One submits ten single transactions per task and one submits one
+ten-leaf batch. Both target one new task every 72 blocks. To run just one
+arm, use `--mode single` or `--mode batch`. Compare the actual enrollment
+hashes before calling two arms a paired trial.
+
+The first 12 arrivals cover 864 blocks of warm-up. Record the next
+1,440 blocks as a half-open interval and drain every remaining liability.
+Use the timestamps at the two boundaries, the actual lock and release
+heights, and the outstanding balance at each boundary. Count unselected
+releases separately from final audit verdicts. Report total lock-to-release
+percentiles, peak collateral, reexecuted steps and schedule lag. This is a
+finite offered load of 200 updates in the measurement interval. It gives
+no estimate of maximum throughput. Allow roughly three hours per arm.
+The output directory contains `enroll.json` and the requested `single.json`
+or `batch.json` reports. Each report records the actual admission blocks,
+all seven vote journals' signed call counts, observed deadlines, terminal
+blocks and the two measurement boundaries.

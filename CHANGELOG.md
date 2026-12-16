@@ -13,6 +13,9 @@ Version tags use the `vX.Y.Z` format.
   signed leaves against a real node before the default smoke run.
 * Pin LF checkout attributes for Python inputs to the runtime fingerprint.
   A fresh Windows checkout now preserves the exact source bytes used by Linux.
+* Measure signed commitment admission and audit settlement on private nodes.
+  Check interrupted relays, scheduling, full committee separation on appeal
+  and overlapping tasks. See [signed trials](docs/testing/signed-capacity.md).
 * Check single-submit eligibility before the batch privacy charge. Persist
   the signed intent before handing it to a relay and verify all business
   fields at finality on restart. Check the page, deduplication key, task,
