@@ -84,6 +84,9 @@ impl<T: frame_system::Config> WeightInfo for SubstrateWeight<T> {
         let n = participants as u64;
         T::DbWeight::get()
             .reads_writes(12u64.saturating_add(n), 10u64.saturating_add(n))
+            // A poll can retry the entire rejected cohort. Reserve the same
+            // bounded request work as close_openings, including verdict reads.
+            .saturating_add(Self::close_openings())
             .saturating_add(Weight::from_parts(
                 COMPUTE_MARGIN * (96 * US + n.saturating_mul(US)),
                 256 * 1024,
@@ -169,9 +172,9 @@ impl<T: frame_system::Config> WeightInfo for SubstrateWeight<T> {
         let n = MAX_PARTICIPANTS;
         T::DbWeight::get()
             .reads_writes(
-                5u64.saturating_add(n)
-                    .saturating_add(n.saturating_mul(ANOMALY_REQUEST_READS)),
-                4u64.saturating_add(n.saturating_mul(ANOMALY_REQUEST_WRITES)),
+                6u64.saturating_add(n)
+                    .saturating_add(n.saturating_mul(ANOMALY_REQUEST_READS + 4)),
+                6u64.saturating_add(n.saturating_mul(ANOMALY_REQUEST_WRITES)),
             )
             .saturating_add(Weight::from_parts(
                 COMPUTE_MARGIN * (40 * US + n.saturating_mul(44 * US))

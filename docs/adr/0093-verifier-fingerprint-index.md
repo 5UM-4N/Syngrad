@@ -74,11 +74,19 @@ every input change runs a refresh. Tests do:
   times three, plus 24 reads and 23 writes: about 3.6 ms, down from about
   13.5 ms. `open_audit_challenge` and `retry_audit_committee` drop the
   4 reads per pooled verifier.
-* With the ADR 0092 accounting (submission about 6.3 ms, a settled audit
-  about 10.9 ms, 25 % audit rate), a commitment costs about 11.1 ms end to
-  end instead of about 13.6 ms: about 90 commitments per block instead of
-  about 73, and a 24,975-commitment round takes about 280 blocks (about
-  14 min) instead of about 340 (about 17 min).
+* The seven-seat pricing applies after bootstrap. Keep ADR 0092's extra
+  fallback allowance before the latch closes. Faster draws free hook time.
+  The normal class still pays for submission, voting and terminal cleanup.
+  With 25% determinate uncontested audits its illustrative limit is about
+  750 / (6.325 + 2.73 + 5.325) = 52 commitments per block before overhead.
+* An index insertion overflow aborts the whole dispatch. Treat a full entry
+  missing a listed verifier as an invariant fault. Reconcile with the scan
+  and rebuild before resuming. Test full replacement of eight fingerprints
+  per member at 64 seats, top-up after a slash and post-upgrade draws.
+* Count eligible parties per fingerprint after exclusions. Seven original
+  seats plus fourteen challengers require 21 distinct candidates, or 22–23
+  if the challenger and worker consume additional seats. Check operator
+  independence separately. A global registration count cannot ensure liveness.
 * Index maintenance moves cost to the rare paths. Bond calls and
   `set_verifier_runtime_fingerprints` pay one remove plus one insert
   (measured with every entry full). Each verifier slash pays one remove, so

@@ -12,6 +12,9 @@ committee draw, `open_audit_challenge` and `retry_audit_committee` cost less;
 verifier bond calls and slashing paths cost a little more. No call index,
 event, error or SCALE layout of an existing item changes.
 
+A saturated inconsistent index rejects the mutation with the existing
+`TooManyVerifiers` error. Reconcile against the registry and rebuild.
+
 Python accepts spec 56 only. FL protocol stays 13. Upgrade node and daemons
 together.
 
@@ -35,6 +38,12 @@ A submission no longer fails because 64 commitments already landed in the
 same block; the new `AuditQueueCongested` error is appended last, so existing error indices are
 unchanged. No call index, event field or SCALE layout of an existing item
 changes.
+
+Aggregation adds `AnomalyRequestRetries`, an optional bounded task/shard
+subset of the frozen cohort. It starts empty and changes no existing encoding.
+Drain outstanding pre-upgrade anomaly gates first. No old failed requests
+can be inferred from missing verdicts. Monitor cursor progress and reconcile
+old buckets, pinned heights, counters and collateral before resuming work.
 
 Python accepts spec 55 only. FL protocol stays 13: no wire, receipt or
 proof-domain change. Upgrade node and daemons together.

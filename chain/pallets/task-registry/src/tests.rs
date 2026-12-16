@@ -3477,3 +3477,58 @@ fn verifier_fingerprint_index_is_built_once_on_upgrade() {
         assert!(crate::VerifiersByFingerprint::<Test>::get(INDEX_KEYS[0]).is_none());
     });
 }
+
+#[test]
+fn full_fingerprint_pool_replacement_top_up_and_rebuild_match_scan() {
+    new_test_ext().execute_with(|| {
+        System::set_block_number(1);
+        let keys: Vec<_> = (1u8..=16).map(|i| [i; 32]).collect();
+        for who in 20u64..84 {
+            assert_ok!(TaskRegistry::bond_verifier(RuntimeOrigin::signed(who)));
+            assert_ok!(TaskRegistry::set_verifier_runtime_fingerprints(
+                RuntimeOrigin::signed(who),
+                fingerprints(&keys[..8]),
+            ));
+        }
+        assert_eq!(TaskRegistry::eligible_verifiers(&keys[0]).len(), 64);
+        assert_index_matches_scan(&keys);
+        for who in (20u64..84).rev() {
+            assert_ok!(TaskRegistry::set_verifier_runtime_fingerprints(
+                RuntimeOrigin::signed(who),
+                fingerprints(&keys[8..]),
+            ));
+        }
+        assert_index_matches_scan(&keys);
+        TaskRegistry::slash_verifier_bond(&45, 100);
+        assert_index_matches_scan(&keys);
+        assert_ok!(TaskRegistry::bond_verifier(RuntimeOrigin::signed(45)));
+        assert_index_matches_scan(&keys);
+        let _ = TaskRegistry::rebuild_verifier_fingerprint_index();
+        assert_index_matches_scan(&keys);
+        assert_eq!(TaskRegistry::eligible_verifiers(&keys[15]).len(), 64);
+    });
+}
+
+#[test]
+fn impossible_index_overflow_rolls_back_the_whole_declaration() {
+    new_test_ext().execute_with(|| {
+        let who = 20u64;
+        assert_ok!(TaskRegistry::bond_verifier(RuntimeOrigin::signed(who)));
+        let full = frame_support::BoundedVec::<u64, ConstU32<64>>::try_from(
+            (21u64..85).collect::<Vec<_>>(),
+        )
+        .unwrap();
+        crate::VerifiersByFingerprint::<Test>::insert(INDEX_KEYS[1], full);
+        assert_noop!(
+            TaskRegistry::set_verifier_runtime_fingerprints(
+                RuntimeOrigin::signed(who),
+                fingerprints(&INDEX_KEYS[..2]),
+            ),
+            crate::Error::<Test>::TooManyVerifiers
+        );
+        assert!(TaskRegistry::eligible_verifiers(&INDEX_KEYS[0]).is_empty());
+        assert!(crate::VerifierRuntimeFingerprints::<Test>::get(who).is_empty());
+        let _ = TaskRegistry::rebuild_verifier_fingerprint_index();
+        assert_index_matches_scan(&INDEX_KEYS);
+    });
+}

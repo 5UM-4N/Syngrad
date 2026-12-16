@@ -654,7 +654,8 @@ mod benchmarks {
 
         #[block]
         {
-            flchain_task_registry::Pallet::<T>::refresh_verifier_fingerprint_index(&who, &previous);
+            flchain_task_registry::Pallet::<T>::refresh_verifier_fingerprint_index(&who, &previous)
+                .expect("benchmark registry fits its configured bound");
         }
 
         assert_eq!(

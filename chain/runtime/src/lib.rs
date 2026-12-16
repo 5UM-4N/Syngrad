@@ -2537,7 +2537,8 @@ mod weight_budget_tests {
         let committee = FlPowW::audit_queue_base()
             .saturating_add(FlPowW::audit_queue_pin())
             .saturating_add(FlPowW::audit_queue_step())
-            .saturating_add(FlPowW::resolve_audit_selection(true));
+            .saturating_add(FlPowW::resolve_audit_selection(true))
+            .saturating_add(FlPowW::bootstrap_committee());
         assert!(committee.all_lte(budget));
         // At least ten committee draws per block from the hook alone.
         assert!(budget.ref_time() / committee.ref_time() >= 10);

@@ -22,14 +22,16 @@ Version tags use the `vX.Y.Z` format.
   pooled verifier. A verifier slash now also pays for leaving the index, so
   the worst-case declared `close_audit_vote` rises from about 44 ms to about
   83 ms (still refunded) and `close_audit_challenge` from about 58 ms to
-  about 137 ms. End to end a block carries about 90 commitments instead of
-  about 73.
+  about 137 ms. Bootstrap draws keep their additional allowance. An index
+  overflow rolls back the dispatch instead of dropping a member.
 - New Lean file `formal/lean/FlchainFormal/VerifierIndex.lean`.
 - The Python client requires spec 56. No call, event or client-read storage
   changed.
 
 ### Runtime spec 55: measured weights and no per-block commitment cap (ADR 0092)
 
+- Meter bootstrap liability registration and bounded retries for rejected
+  anomaly requests. Halt on missing FIFO data or pinned entropy.
 - Price storage access: `DbWeight` is now `RocksDbWeight` (25 us per read,
   100 us per write) instead of `()`, which charged every read and write as
   free.

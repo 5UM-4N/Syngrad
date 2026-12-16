@@ -785,6 +785,17 @@ pub mod pallet {
         BoundedVec<T::AccountId, T::MaxRoundParticipants>,
     >;
 
+    /// Only the rejected subset of the frozen cohort. Empty on upgrade.
+    #[pallet::storage]
+    pub type AnomalyRequestRetries<T: Config> = StorageDoubleMap<
+        _,
+        Blake2_128Concat,
+        TaskId,
+        Blake2_128Concat,
+        ShardIndex,
+        BoundedVec<T::AccountId, T::MaxRoundParticipants>,
+    >;
+
     /// Frozen cohort awaiting evidence. Never an exclusion/penalty list.
     #[pallet::storage]
     #[pallet::getter(fn round_audit_pending)]
@@ -2549,8 +2560,12 @@ pub mod pallet {
             if suspicious {
                 RoundAuditPending::<T>::insert(task_id, shard_index, true);
                 // Audit EVERY member: a colluding majority can invert the MAD labels.
-                for worker in participants.iter() {
-                    let _ = T::AnomalyAudit::request(task_id, task.epoch, shard_index, worker);
+                let mut retries = participants.clone();
+                retries.retain(|worker| {
+                    !T::AnomalyAudit::request(task_id, task.epoch, shard_index, worker)
+                });
+                if !retries.is_empty() {
+                    AnomalyRequestRetries::<T>::insert(task_id, shard_index, retries);
                 }
                 state.phase_deadline = frame_system::Pallet::<T>::block_number()
                     .saturating_add(T::AnomalyAuditTimeoutBlocks::get().saturated_into());
@@ -2592,6 +2607,20 @@ pub mod pallet {
                 // No statistical slashing, no retry of the same suspect cohort.
                 AbortedAuditEpochs::<T>::insert(task_id, task.epoch, true);
                 return Self::fail_attempt(task_id, shard_index, state, now, RoundPhase::TimedOut);
+            }
+            // At most one pass over the rejected subset per permissionless
+            // poll. Never renew a deadline, retry a terminal outcome or
+            // re-enqueue a request the provider already accepted.
+            if let Some(mut retries) = AnomalyRequestRetries::<T>::take(task_id, shard_index) {
+                if now < state.phase_deadline {
+                    retries.retain(|worker| {
+                        T::AnomalyAudit::verdict(task_id, task.epoch, shard_index, worker).is_none()
+                            && !T::AnomalyAudit::request(task_id, task.epoch, shard_index, worker)
+                    });
+                    if !retries.is_empty() {
+                        AnomalyRequestRetries::<T>::insert(task_id, shard_index, retries);
+                    }
+                }
             }
             if !verdicts.is_empty() && verdicts.iter().all(|verdict| *verdict == Some(true)) {
                 // Retain the false tombstone until the attempt is retired:
@@ -4177,6 +4206,7 @@ pub mod pallet {
             // exclude workers on evidence from a round they were not in.
             RoundExcluded::<T>::remove(task_id, shard_index);
             RoundAuditPending::<T>::remove(task_id, shard_index);
+            AnomalyRequestRetries::<T>::remove(task_id, shard_index);
             // M4: attestation votes bind to one attempt's proposal hash;
             // stale votes are also rejected by the hash check, but clearing
             // keeps the buffer bounded across attempts.
