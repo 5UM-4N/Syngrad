@@ -6145,7 +6145,19 @@ fn rejected_anomaly_requests_keep_the_evidence_barrier_until_abort() {
         ));
         assert!(Aggregation::round_audit_pending(task, 0));
         ANOMALY_REQUESTS.with(|requests| assert_eq!(requests.borrow().len(), 6));
+        let deadline = Aggregation::rounds(task, 0).unwrap().phase_deadline;
         assert_ok!(Aggregation::crank_round(RuntimeOrigin::signed(99), task));
+        ANOMALY_REQUESTS.with(|requests| assert_eq!(requests.borrow().len(), 12));
+        ANOMALY_REQUEST_ACCEPTED.with(|accepted| accepted.set(true));
+        ANOMALY_VERDICTS.with(|r| r.borrow_mut().push((1, true)));
+        assert_ok!(Aggregation::crank_round(RuntimeOrigin::signed(99), task));
+        assert_ok!(Aggregation::crank_round(RuntimeOrigin::signed(99), task));
+        ANOMALY_REQUESTS.with(|requests| assert_eq!(requests.borrow().len(), 17));
+        assert!(!crate::AnomalyRequestRetries::<Test>::contains_key(task, 0));
+        assert_eq!(
+            Aggregation::rounds(task, 0).unwrap().phase_deadline,
+            deadline
+        );
         assert_eq!(
             Aggregation::rounds(task, 0).unwrap().phase,
             RoundPhase::SeedFinalized

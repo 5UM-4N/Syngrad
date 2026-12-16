@@ -8,6 +8,8 @@ Version tags use the `vX.Y.Z` format.
 
 ### Runtime spec 55: measured weights and no per-block commitment cap (ADR 0092)
 
+- Meter bootstrap liability registration and bounded retries for rejected
+  anomaly requests. Halt on missing FIFO data or pinned entropy.
 - Price storage access: `DbWeight` is now `RocksDbWeight` (25 us per read,
   100 us per write) instead of `()`, which charged every read and write as
   free.

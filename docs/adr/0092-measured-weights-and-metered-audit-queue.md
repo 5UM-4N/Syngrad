@@ -94,10 +94,14 @@ keep a block from being filled cheaply:
   inconclusive and every member is slashed. A settled audit uses about 11 ms
   of declared weight in total (about 2.7 ms per commitment at the 25 % rate),
   instead of about 40 ms without the refund.
-* Sustained, submission, resolution and the audit vote together use about
-  13.6 ms per commitment, so a block carries about 73 commitments end to end
-  and a 24,975-commitment round takes about 340 blocks (about 17 min),
-  against about 19.5 min under the old cap.
+* Those figures cover the provisional vote. Uncontested finalization via
+  `prune_settled_audit_votes` also charges 168 reads and 168 writes plus
+  0.30 ms, or 21.30 ms per audit. At 25% selection this adds 5.325 ms per
+  commitment. With 6.325 ms submission and 2.73 ms votes the 750 ms normal
+  allowance gives about 52 commitments per block, before other calls,
+  packing effects and the separate hook constraint. This is a pricing
+  model. Benchmark terminal settlement before refunding any of this charge.
+  An uncontested determinate audit waits at least 5 + 200 + 600 blocks.
 * Calls that were under-charged (`crank_round`, `close_commits`,
   `finalize_seed`) now cost more.
 
@@ -128,3 +132,20 @@ call against the per-extrinsic limit at its configured bound.
 All figures come from a 4-vCPU 2.3 GHz cloud VM, not validator hardware; the
 margin is what covers that gap, and the numbers should be re-run on target
 hardware before production.
+
+## Bootstrap and recovery
+
+The seven-seat benchmark omits the delegate fallback (up to 21 delegates).
+Until the latch closes, reserve an extra list read and a full snapshot's
+liability work using the 32-vote bound. This is a conservative allowance.
+Benchmark the empty, seven- and 21-seat cases separately before reducing it.
+DPoS computation still uses estimates. Compare cold genesis, a populated
+spec 54 upgrade and repeated migration for queue order, draw heights,
+account/task counts and locks. Backpressure at 50 blocks limits admission
+and does not guarantee a maximum wait for entries already accepted.
+
+Freeze the anomaly cohort once. Retry only rejected requests during polls
+within its original deadline. Accepted requests, terminal abstentions and
+resolved verdicts cannot be rolled again. Charge the bounded poll path on
+both crank and close. Corrupt queue entries or missing pinned entropy stop
+the drain at the first affected cursor until authoritative recovery.

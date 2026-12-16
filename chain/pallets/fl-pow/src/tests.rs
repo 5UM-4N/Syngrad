@@ -5556,7 +5556,8 @@ fn run_with_drain_budget(starve: bool) -> Vec<u64> {
         let _ = FlPow::pin_audit_selection_entropy(10);
         let tiny = <() as crate::WeightInfo>::audit_queue_base()
             .saturating_add(<() as crate::WeightInfo>::audit_queue_step().saturating_mul(3))
-            .saturating_add(<() as crate::WeightInfo>::resolve_audit_selection(true));
+            .saturating_add(<() as crate::WeightInfo>::resolve_audit_selection(true))
+            .saturating_add(<() as crate::WeightInfo>::bootstrap_committee());
         let used = FlPow::drain_audit_selections(10, tiny);
         assert!(used.all_lte(tiny), "the drain never exceeds its budget");
         let left = FlPow::queued_audit_selections(10).len() as u64;
@@ -5603,7 +5604,8 @@ fn audit_queue_drains_in_submission_order_across_heights() {
         // all ten: every partial drain must remove a prefix and leave a suffix.
         let small = <() as crate::WeightInfo>::audit_queue_base()
             .saturating_add(<() as crate::WeightInfo>::audit_queue_step().saturating_mul(2))
-            .saturating_add(<() as crate::WeightInfo>::resolve_audit_selection(true));
+            .saturating_add(<() as crate::WeightInfo>::resolve_audit_selection(true))
+            .saturating_add(<() as crate::WeightInfo>::bootstrap_committee());
         let order: Vec<u64> = (0..5u64).map(|i| 10_000 + i).collect();
         let mut rounds = 0;
         while !FlPow::queued_audit_selections(3).is_empty() {
@@ -5664,5 +5666,24 @@ fn legacy_selection_buckets_migrate_in_order() {
         // Idempotent.
         let _ = crate::migrations::v1::migrate::<Test>();
         assert_eq!(workers(21).len(), 3);
+    });
+}
+
+#[test]
+fn damaged_queue_never_skips_or_redraws() {
+    new_test_ext().execute_with(|| {
+        System::set_block_number(1);
+        assert_ok!(FlPow::queue_audit_selection(3, queue_selection_entry(0, 1)));
+        crate::AuditSelectionCursor::<Test>::put((3u64, 0u32));
+        System::set_block_number(4);
+        let _ = FlPow::drain_audit_selections(4, frame_support::weights::Weight::MAX);
+        assert_eq!(crate::AuditSelectionCursor::<Test>::get(), Some((3, 0)));
+        assert!(!crate::AuditSelectionEntropy::<Test>::contains_key(3));
+        assert!(crate::AuditSelectionQueue::<Test>::contains_key(3, 0));
+        crate::AuditSelectionEntropy::<Test>::insert(3, [7u8; 32]);
+        crate::AuditSelectionQueue::<Test>::remove(3, 0);
+        let _ = FlPow::drain_audit_selections(4, frame_support::weights::Weight::MAX);
+        assert_eq!(crate::AuditSelectionCursor::<Test>::get(), Some((3, 0)));
+        assert_eq!(crate::AuditSelectionQueueLen::<Test>::get(3), 1);
     });
 }

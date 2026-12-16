@@ -119,6 +119,8 @@ pub trait WeightInfo {
     /// Spec 55: one queue step: read a height's length/entropy or peek one
     /// entry and evaluate its draw (including the pending-audit check).
     fn audit_queue_step() -> Weight;
+    /// Additional ceiling while the bootstrap delegate fallback is possible.
+    fn bootstrap_committee() -> Weight;
     /// Spec 55: resolve one entry after its draw is known. `draws_committee`
     /// is the expensive path (selected, or meets an earlier-requested audit):
     /// schedule the audit, pin its beacon and draw a verifier committee.
@@ -382,11 +384,22 @@ impl<T: crate::Config> WeightInfo for SubstrateWeight<T> {
     }
 
     fn audit_queue_step() -> Weight {
-        // Height length + pinned entropy (or the entry), and the task's
-        // PendingAudits vector for the pending-audit check.
+        // Length, entropy, entry, pending audits and bootstrap latch.
+        // A completed height instead removes both length and entropy.
         T::DbWeight::get()
-            .reads(3)
+            .reads(5)
+            .max(T::DbWeight::get().reads_writes(2, 2))
             .saturating_add(Weight::from_parts(AUDIT_QUEUE_STEP_REF_TIME, 4 * 1024))
+    }
+
+    fn bootstrap_committee() -> Weight {
+        // Bound all delegates by the actual snapshot capacity. Reserve a
+        // delegate-list read plus both liability reads and the write per seat
+        // on top of the measured normal draw. Conservative until benchmarked.
+        let seats = u64::from(T::MaxAuditVotes::get());
+        T::DbWeight::get()
+            .reads_writes(1 + 2 * seats, seats)
+            .saturating_add(Weight::from_parts(100_000_000, 4096).saturating_mul(seats))
     }
 
     fn resolve_audit_selection(draws_committee: bool) -> Weight {
@@ -558,6 +571,9 @@ impl WeightInfo for () {
         Weight::from_parts(1_000_000, 0)
     }
     fn audit_queue_step() -> Weight {
+        Weight::from_parts(1_000_000, 0)
+    }
+    fn bootstrap_committee() -> Weight {
         Weight::from_parts(1_000_000, 0)
     }
     fn resolve_audit_selection(draws_committee: bool) -> Weight {

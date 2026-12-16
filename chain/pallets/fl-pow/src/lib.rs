@@ -3903,30 +3903,29 @@ pub mod pallet {
                     continue;
                 }
                 let Some(selection) = AuditSelectionQueue::<T>::get(height, index) else {
-                    // Unreachable: indices below `len` are written once and
-                    // only removed by this drain. Skip rather than stall.
+                    // Preserve the FIFO position and its outstanding liabilities.
+                    sp_runtime::print("fl-pow: missing queued selection, drain halted");
                     used = used.saturating_add(step);
-                    index = index.saturating_add(1);
-                    continue;
+                    break;
                 };
-                // The entropy is pinned in this height's own on_initialize,
-                // which always runs before any drain can reach it. Fall back
-                // to pinning now only if that invariant is ever broken.
-                let entropy = entropy.unwrap_or_else(|| {
-                    let entropy = Self::audit_entropy();
-                    AuditSelectionEntropy::<T>::insert(height, entropy);
-                    cached = Some((height, len, Some(entropy)));
-                    entropy
-                });
+                let Some(entropy) = entropy else {
+                    // A later block's entropy would change an already committed draw.
+                    sp_runtime::print("fl-pow: missing pinned entropy, drain halted");
+                    used = used.saturating_add(step);
+                    break;
+                };
                 let (audit_output, audit_score, selected) =
                     Self::audit_selection_draw(&selection, &entropy);
                 // A selection that is not drawn can still meet an audit that
                 // was requested earlier (anomaly audits): that path also
                 // draws a committee, so it is charged like a selected one.
                 let draws_committee = selected || Self::selection_has_pending_audit(&selection);
-                let cost = step.saturating_add(<T as Config>::WeightInfo::resolve_audit_selection(
-                    draws_committee,
-                ));
+                let mut cost = step.saturating_add(
+                    <T as Config>::WeightInfo::resolve_audit_selection(draws_committee),
+                );
+                if draws_committee && !DelegateFallbackClosed::<T>::get() {
+                    cost = cost.saturating_add(<T as Config>::WeightInfo::bootstrap_committee());
+                }
                 if !budget.all_gte(used.saturating_add(cost)) {
                     // The peek reads were already charged by `step`.
                     used = used.saturating_add(step);

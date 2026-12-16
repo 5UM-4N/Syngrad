@@ -21,6 +21,12 @@ same block; the new `AuditQueueCongested` error is appended last, so existing er
 unchanged. No call index, event field or SCALE layout of an existing item
 changes.
 
+Aggregation adds `AnomalyRequestRetries`, an optional bounded task/shard
+subset of the frozen cohort. It starts empty and changes no existing encoding.
+Drain outstanding pre-upgrade anomaly gates first. No old failed requests
+can be inferred from missing verdicts. Monitor cursor progress and reconcile
+old buckets, pinned heights, counters and collateral before resuming work.
+
 Python accepts spec 55 only. FL protocol stays 13: no wire, receipt or
 proof-domain change. Upgrade node and daemons together.
 
