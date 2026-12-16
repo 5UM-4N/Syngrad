@@ -495,11 +495,12 @@ def verify_reserves(chain, head, keys, selected, ledger):
         reserves = storage(chain, head, "Balances", "Reserves", owner)
         require(isinstance(reserves, list), "missing reserve list")
         held = [r["amount"] for r in reserves if r["id"] == "0x666c636f6c6c6174"]
+        open_work = storage(chain, head, "FlPow", "OpenAuditWorkByWorker", owner)
         require(
             held == ([expected] if expected else [])
             and (tuple(stake) == (owner, expected) if expected else stake is None)
-            and storage(chain, head, "FlPow", "OpenAuditWorkByWorker", owner)
-            == int(k in selected),
+            and type(open_work) is int
+            and open_work == int(k in selected),
             "unexpected collateral or open worker liability",
         )
 
@@ -573,8 +574,6 @@ def publish(wave, selected):
 
 
 def environment(root):
-    store = root / "mailboxes"
-    store.mkdir(mode=0o700, exist_ok=True)
     require(
         os.getenv("FLCHAIN_DEPLOYMENT_MODE") == "local"
         and os.getenv("CHAIN_ALLOW_DEV_KEYS") == "1",
@@ -587,6 +586,8 @@ def environment(root):
         ),
         "refusing inherited signer or version overrides",
     )
+    store = root / "mailboxes"
+    store.mkdir(mode=0o700, exist_ok=True)
     os.environ.update(
         FLCHAIN_SINGLE_HOST_REHEARSAL="1",
         VERIFIER_POTT="1",
@@ -698,7 +699,11 @@ def audit(base, wave, members, selected, head):
 
     accounts = {key(name).ss58_address for name in VOTERS}
     for k in keys.values():
-        require(set(field("AuditCommittees", k)) == accounts, "committee drift")
+        committee = field("AuditCommittees", k)
+        require(
+            len(committee) == len(accounts) == 7 and set(committee) == accounts,
+            "committee drift",
+        )
         require(field("AuditRevealDigests", k) is not None, "missing audit digest")
     commit_end = max(field("AuditVoteCommitDeadlines", k) for k in keys.values())
     reveal_end = max(field("AuditVoteDeadlines", k) for k in keys.values())
@@ -709,8 +714,8 @@ def audit(base, wave, members, selected, head):
     head = vote(wave, members, keys, "revealed")
     for k in keys.values():
         require(
-            {who for who, passed, _ in field("AuditVoteReveals", k) if passed is True}
-            == accounts,
+            len(votes := field("AuditVoteReveals", k)) == len(accounts)
+            and {who for who, passed, _ in votes if passed is True} == accounts,
             "missing finalized vote",
         )
     wait_until(chain, reveal_end + 1)
@@ -722,7 +727,9 @@ def audit(base, wave, members, selected, head):
     for k in keys.values():
         passed, votes, end = field("SettledAuditVotes", k)
         require(
-            passed is True and {who for who, yes in votes if yes is True} == accounts,
+            passed is True
+            and len(votes) == len(accounts)
+            and {who for who, yes in votes if yes is True} == accounts,
             "incomplete provisional verdict",
         )
         deadlines[k] = end
@@ -730,11 +737,19 @@ def audit(base, wave, members, selected, head):
     for scope in keys:
         operator.prune_settled_audit_votes(*scope)
     head = wave.flush("finalize")
-    results = {
-        (r["task_id"], r["worker"], r["epoch"], r["shard_index"]): r
-        for task in {s[0] for s in keys}
-        for r in storage(chain, head, "FlPow", "AuditResults", task)
-    }
+    results = {}
+    for task in {s[0] for s in keys}:
+        require(
+            storage(chain, head, "FlPow", "PendingAudits", task) == [],
+            "unfinished audit",
+        )
+        for r in storage(chain, head, "FlPow", "AuditResults", task):
+            scope = (r["task_id"], r["worker"], r["epoch"], r["shard_index"])
+            require(
+                r["task_id"] == task and scope not in results,
+                "duplicate or misfiled final result",
+            )
+            results[scope] = r
     require(results.keys() == keys.keys(), "incomplete final audit results")
     for scope, k in keys.items():
         require(
@@ -760,7 +775,14 @@ def audit(base, wave, members, selected, head):
             "audit evidence not released",
         )
     check_liabilities(chain, head, 0)
-    return head, steps
+    return (
+        head,
+        steps,
+        {
+            k: {"deadline": deadlines[k], "resolved_at": results[scope]["resolved_at"]}
+            for scope, k in keys.items()
+        },
+    )
 
 
 def enroll(binary, root, count):
@@ -1000,9 +1022,10 @@ def exercise(binary, root, count, size):
             verify_reserves(chain, head, keys, selected_keys, ledger)
             check_liabilities(chain, head, len(selected))
             steps = 0
+            verdicts = {}
             if selected:
                 head = publish(wave, selected)
-                head, steps = audit(base, wave, members, selected, head)
+                head, steps, verdicts = audit(base, wave, members, selected, head)
                 for height in sorted(
                     {r["block"] for r in wave.rows if r["stage"] == "finalize"}
                 ):
@@ -1012,12 +1035,20 @@ def exercise(binary, root, count, size):
                     )
                     wave.blocks[height]["held"] = ledger.current
                 verify_reserves(chain, head, keys, set(), ledger)
+                require(
+                    all(
+                        ledger.entries[k]["released"] == item["resolved_at"]
+                        for k, item in verdicts.items()
+                    ),
+                    "release height differs from final verdict",
+                )
             check_gates(base, head)
             report = dict(
                 workers=count,
                 batch_size=size,
                 selected=len(selected),
                 selected_keys=sorted(selected_keys),
+                verdicts=verdicts,
                 steps=steps,
                 head=head,
                 collateral=ledger.finish(selected_keys, wave.blocks),
@@ -1278,9 +1309,20 @@ def scheduling(binary, root):
                     )
                     use.update(ids)
             check_gates(base, head)
+            for account in use:
+                require(
+                    storage(chain, head, "Rewards", "EpochWorkerTasks", 1, account)
+                    == []
+                    and storage(
+                        chain, head, "Rewards", "EpochWorkerTasksOverflow", 1, account
+                    )
+                    is False,
+                    "assignment must not create rewards or task overflow",
+                )
             report = dict(
                 environment=source,
                 head=head,
+                reward_index_empty=True,
                 active=len(registry),
                 tasks=len(tasks),
                 total_placements=sum(use.values()),
