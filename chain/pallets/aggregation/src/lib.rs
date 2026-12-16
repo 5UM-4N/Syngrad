@@ -2611,15 +2611,15 @@ pub mod pallet {
             // At most one pass over the rejected subset per permissionless
             // poll. Never renew a deadline, retry a terminal outcome or
             // re-enqueue a request the provider already accepted.
-            if let Some(mut retries) = AnomalyRequestRetries::<T>::take(task_id, shard_index) {
-                if now < state.phase_deadline {
-                    retries.retain(|worker| {
-                        T::AnomalyAudit::verdict(task_id, task.epoch, shard_index, worker).is_none()
-                            && !T::AnomalyAudit::request(task_id, task.epoch, shard_index, worker)
-                    });
-                    if !retries.is_empty() {
-                        AnomalyRequestRetries::<T>::insert(task_id, shard_index, retries);
-                    }
+            if let Some(mut retries) = AnomalyRequestRetries::<T>::take(task_id, shard_index)
+                && now < state.phase_deadline
+            {
+                retries.retain(|worker| {
+                    T::AnomalyAudit::verdict(task_id, task.epoch, shard_index, worker).is_none()
+                        && !T::AnomalyAudit::request(task_id, task.epoch, shard_index, worker)
+                });
+                if !retries.is_empty() {
+                    AnomalyRequestRetries::<T>::insert(task_id, shard_index, retries);
                 }
             }
             if !verdicts.is_empty() && verdicts.iter().all(|verdict| *verdict == Some(true)) {
