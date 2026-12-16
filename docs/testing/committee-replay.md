@@ -51,10 +51,11 @@ must stay out of uploaded logs.
 At a three-second block target, 200 voting blocks followed by 600
 challenge blocks take about 40 minutes before the first possible
 unchallenged finalization. The chain's 1,600-block evidence deadline
-takes about 80 minutes. The rehearsal allows 5,400 seconds for the
-aggregate, keeps its development fallback outside the test window, and
-sets a 5,700-second worker watchdog. Ordinary short timeouts can interrupt
-this path even when every worker is honest. The smoke settings do not
+takes about 80 minutes. The rehearsal allows 5,400 seconds for an
+explicit replay hold, keeps its development fallback outside the test
+window, and sets a 5,700-second worker watchdog. The ordinary 600-second
+cap still applies to missing verdicts in production when a finalized
+hold was never observed. The smoke settings do not
 change chain deadlines, finality, DP accounting or statistical thresholds.
 A stalled chain can still exceed a finite wall-clock budget.
 

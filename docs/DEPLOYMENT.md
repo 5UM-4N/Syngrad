@@ -688,7 +688,13 @@ provide failover (leader rotates on timeout/challenge). Per aggregator host:
   finalized chain authorizes release. Individual MAD flags cannot authorize
   participant removal. Alert on
   `flchain_rounds_abandoned_exclusion_verdict_missing_total`. Allow time for
-  delayed selection, voting, challenge expiry and finality. See the
+  delayed selection, voting, challenge expiry and finality. Ordinary
+  waits default to 600 seconds. Only a finalized `RoundAuditPending`
+  for the active attempt switches the evidence wait to the positive,
+  finite `AGGREGATOR_REPLAY_ABORT_SECONDS` (default 5,400 seconds from
+  first upload). Repeated polls never renew this budget. Expiry abandons
+  the aggregate without blaming a worker. Check elapsed time against
+  actual block production and finality delays. See the
   [replay procedure](testing/committee-replay.md) before choosing timeouts.
 - **Run the verifier sidecar** (`scripts/verifier_loop.py`) — it independently
   re-derives the round seed, fetches the DA manifest from the object store, and
