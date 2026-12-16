@@ -63,6 +63,16 @@ hold was never observed. The smoke settings do not
 change chain deadlines, finality, DP accounting or statistical thresholds.
 A stalled chain can still exceed a finite wall-clock budget.
 
+The operator checks a finalized snapshot before sending an Aggregation
+crank. A live phase waits until its deadline. A pending replay also wakes
+the crank for rejected requests, any final failure or final passes for
+the entire cohort. A provisional vote alone cannot wake it. The runtime
+rechecks every transition. In a diagnostic loopback run on the spec 58
+candidate, 16 no-op cranks in blocks 500–531 each consumed 201,477,138,000
+units of normal reference-time weight. Replaying the same 32 heads through
+the new scheduler requested zero cranks. This is a sample of charged weight,
+not an elapsed-time measurement or a sustained throughput estimate.
+
 This rehearsal uses one validator for block production and attestation.
 It exercises a separate bonded seven-person PoTT committee. A second
 independent fourteen-seat challenge committee, distinct operators, adverse

@@ -25,6 +25,7 @@ Version tags use the `vX.Y.Z` format.
   on development chains. Give an observed finalized replay hold a separate
   bounded wait. Exercise seven-voter replay on a strict dev node and
   distinguish missing local vote state from a confirmed abstention.
+  Avoid sending repeated round cranks while finalized replay evidence is pending.
   See [committee replay](docs/testing/committee-replay.md).
 
 ### Runtime spec 57 / FL 14: worker-signed commitment batches (ADR 0094)
