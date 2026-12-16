@@ -329,9 +329,9 @@ container logs, and safer RPC defaults.
   kinds for one dealer/plan are rejected. Plan admission reserves one extra
   survivor beyond the reconstruction threshold, and scalar norms use a
   self-mask transcript disjoint from every vector-stream coordinate.
-- Runtime spec 38 schedules three distinct worker accounts per shard with a
+- Runtime spec 58 schedules five distinct worker accounts per shard with a
   deterministic capacity matcher, making that threshold cohort reachable from
-  ordinary task assignment. A single machine may host the three worker
+  ordinary task assignment. A single machine may host the five worker
   processes for functional testing; operator independence still requires a
   real multi-host campaign.
 - The FL-PoW pallet rejects mismatched task epochs, unassigned shard submissions, missing DP attestations, malformed setup parameters, and forged VRF audit proofs.

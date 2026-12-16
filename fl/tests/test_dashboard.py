@@ -60,6 +60,9 @@ def test_dashboard_splits_claimable_and_pending_reward_balances(monkeypatch):
     substrate = _Substrate()
     status = collect_status(substrate, "127.0.0.1:8080")
 
+    assert [(entry["task_id"], entry["epoch"]) for entry in status["commitments"]] == [
+        (1, 2), (1, 3)
+    ]
     assert status["total_rewards"] == 125
     assert status["total_claimable_rewards"] == 125
     assert status["total_pending_rewards"] == 75

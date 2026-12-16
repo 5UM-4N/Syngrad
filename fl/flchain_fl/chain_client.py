@@ -2165,12 +2165,40 @@ class SubstrateRPCClient:
         if task is None:
             raise ConnectionError(f"task {task_id} does not exist on-chain")
         epoch = int(_mapping_get(task, "epoch"))
-        call = self._substrate.compose_call(
-            call_module="TaskRegistry",
-            call_function="auto_assign_epoch_tasks",
-            call_params={"epoch": epoch, "max_tasks": 8},
+        page_size = self._constant(
+            "TaskRegistry", "MaxTasksPerAssignmentCall", default=0, required=True
         )
-        return self._submit_call(call, keypair=self._signer)
+        capacity = self._constant(
+            "TaskRegistry", "MaxPendingTasksPerEpoch", default=0, required=True
+        )
+        if (page_size, capacity) != (8, 64):
+            raise ConnectionError("invalid spec 58 assignment limits")
+        # One bounded pass. A hash confirms crank inclusion only. The target
+        # may remain pending until more compatible workers register.
+        last_hash = None
+        queue = self._query_value("TaskRegistry", "PendingTasksByEpoch", [epoch])
+        for _ in range((capacity + page_size - 1) // page_size):
+            if queue is None:
+                raise ConnectionError("assignment queue unavailable")
+            if task_id not in queue:
+                if self._query_value("TaskRegistry", "TaskAssignments", [task_id]):
+                    return last_hash or "exists"
+                raise ConnectionError(f"task {task_id} is outside the assignment queue")
+            position = queue.index(task_id)
+            call = self._substrate.compose_call(
+                call_module="TaskRegistry",
+                call_function="auto_assign_epoch_tasks",
+                call_params={"epoch": epoch, "max_tasks": page_size},
+            )
+            last_hash = self._submit_call(call, keypair=self._signer)
+            if position < page_size:
+                return last_hash
+            # Do not pay repeatedly when no active workers can move the queue.
+            after = self._query_value("TaskRegistry", "PendingTasksByEpoch", [epoch])
+            if after == queue:
+                return last_hash
+            queue = after
+        raise ConnectionError("assignment queue moved during the bounded pass")
 
     def request_task_completion(self, task_id: int) -> str:
         """Announce the creator-authorized, two-phase shutdown of a task.
@@ -2605,9 +2633,9 @@ class SubstrateRPCClient:
         return extrinsic_hash
 
     def list_commitments(
-        self, task_id: int, *, block_hash: str | None = None
+        self, task_id: int, *, block_hash: str | None = None, epoch: int | None = None
     ) -> list[dict[str, Any]]:
-        """Read all retained epochs at one finalized head, oldest first."""
+        """Read retained history or a single epoch at one finalized head."""
         head = block_hash or self._get_finalized_head_hash()
         hot = self._query_value(
             "FlPow", "VerifiedCommitments", [task_id], block_hash=head
@@ -2623,14 +2651,20 @@ class SubstrateRPCClient:
         ):
             raise ConnectionError("overlapping commitment epochs")
         entries = []
-        for epoch in sorted(epochs):
+        for old_epoch in sorted(epochs):
+            if epoch is not None and old_epoch != epoch:
+                continue
             page = self._query_value(
-                "FlPow", "ArchivedCommitmentPages", [task_id, epoch], block_hash=head
+                "FlPow", "ArchivedCommitmentPages", [task_id, old_epoch], block_hash=head
             )
-            if not page or any(int(row["epoch"]) != epoch for row in page):
-                raise ConnectionError(f"inconsistent commitment page {task_id}/{epoch}")
+            if not page or any(int(row["epoch"]) != old_epoch for row in page):
+                raise ConnectionError(
+                    f"inconsistent commitment page {task_id}/{old_epoch}"
+                )
             entries.extend(page)
-        entries.extend(hot)
+        entries.extend(
+            row for row in hot if epoch is None or int(row["epoch"]) == epoch
+        )
         return entries
 
     def get_vector_commitment(
@@ -2651,7 +2685,7 @@ class SubstrateRPCClient:
 
         finalized_hash = self._get_finalized_head_hash()
         return _find_vector_commitment(
-            self.list_commitments(int(task_id), block_hash=finalized_hash),
+            self.list_commitments(int(task_id), block_hash=finalized_hash, epoch=int(epoch)),
             worker_identity=bytes(worker_identity),
             epoch=int(epoch),
             shard_index=int(shard_index),
@@ -2736,7 +2770,7 @@ class SubstrateRPCClient:
             except Exception:  # noqa: BLE001 - unknown identity just fails closed
                 pass
         return _commitment_is_verified(
-            self.list_commitments(int(task_id)),
+            self.list_commitments(int(task_id), epoch=int(epoch)),
             worker_id=worker_id,
             epoch=epoch,
             shard_index=shard_index,
@@ -3898,7 +3932,7 @@ class SubstrateRPCClient:
         )
         if raw_policy is None:
             return None
-        commitments = self.list_commitments(int(task_id), block_hash=finalized_hash)
+        commitments = self.list_commitments(int(task_id), block_hash=finalized_hash, epoch=int(epoch))
         raw_digest = self._query_value(
             "FlPow",
             "AuditRevealDigests",
@@ -4067,7 +4101,7 @@ class SubstrateRPCClient:
             return None
         commitment = _find_audit_reveal_commitment(
             self.list_commitments(
-                int(task_id), block_hash=context.finalized_block_hash
+                int(task_id), block_hash=context.finalized_block_hash, epoch=int(epoch)
             ),
             worker=worker,
             worker_account=context.worker_account,
@@ -4203,7 +4237,7 @@ class SubstrateRPCClient:
         into a real binding on which dataset was trained.
         """
         target = self._resolve_account_id(worker) if worker else self.account_id
-        entries = self.list_commitments(int(task_id))
+        entries = self.list_commitments(int(task_id), epoch=int(epoch))
         for entry in entries:
             record = entry if isinstance(entry, dict) else dict(entry)
             if (

@@ -2713,12 +2713,18 @@ mod weight_budget_tests {
             ("crank_round", AggW::crank_round(clear)),
             (
                 "open_audit_challenge",
-                FlPowW::open_audit_challenge(verifiers, votes),
+                FlPowW::open_audit_challenge(
+                    verifiers,
+                    <Runtime as pallet_fl_pow::Config>::MaxTaskAuditEntries::get(),
+                ),
             ),
             ("close_audit", FlPowW::close_audit(votes)),
             (
                 "close_audit_challenge",
-                FlPowW::close_audit_challenge(votes, votes),
+                FlPowW::close_audit_challenge(
+                    votes,
+                    <Runtime as pallet_fl_pow::Config>::MaxTaskAuditEntries::get(),
+                ),
             ),
             (
                 "retry_audit_committee",
@@ -2955,11 +2961,17 @@ mod weight_budget_tests {
             ),
             (
                 "open_audit_challenge",
-                FlPowW::open_audit_challenge(verifiers, verified),
+                FlPowW::open_audit_challenge(
+                    verifiers,
+                    <Runtime as pallet_fl_pow::Config>::MaxTaskAuditEntries::get(),
+                ),
             ),
             (
                 "close_audit_challenge",
-                FlPowW::close_audit_challenge(votes, verified),
+                FlPowW::close_audit_challenge(
+                    votes,
+                    <Runtime as pallet_fl_pow::Config>::MaxTaskAuditEntries::get(),
+                ),
             ),
             ("close_audit", FlPowW::close_audit(votes)),
         ];

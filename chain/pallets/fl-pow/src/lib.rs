@@ -1003,7 +1003,7 @@ pub mod pallet {
         _,
         Blake2_128Concat,
         flchain_task_registry::TaskId,
-        BoundedVec<AuditRequestOf<T>, T::MaxVerifiedCommitmentsPerTask>,
+        BoundedVec<AuditRequestOf<T>, T::MaxTaskAuditEntries>,
         ValueQuery,
     >;
 
@@ -2474,7 +2474,7 @@ pub mod pallet {
         #[pallet::call_index(11)]
         #[pallet::weight(<T as Config>::WeightInfo::open_audit_challenge(
             <T as flchain_task_registry::Config>::MaxVerifiers::get(),
-            T::MaxVerifiedCommitmentsPerTask::get(),
+            T::MaxTaskAuditEntries::get(),
         ))]
         #[frame_support::transactional]
         pub fn challenge_audit_verdict(
@@ -2568,7 +2568,7 @@ pub mod pallet {
         #[pallet::call_index(12)]
         #[pallet::weight(<T as Config>::WeightInfo::close_audit_challenge(
             T::MaxAuditVotes::get(),
-            T::MaxVerifiedCommitmentsPerTask::get(),
+            T::MaxTaskAuditEntries::get(),
         ))]
         #[frame_support::transactional]
         pub fn close_audit_challenge(

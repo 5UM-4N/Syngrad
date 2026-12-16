@@ -2573,7 +2573,41 @@ def test_commitment_pages_share_one_finalized_snapshot_and_fail_closed():
 
     client._query_value = query
     assert [row["epoch"] for row in client.list_commitments(7)] == [1, 2, 3]
+    del pages[2]
+    assert client.list_commitments(7, block_hash="0xfin", epoch=1) == [{"epoch": 1}]
+    assert client.list_commitments(7, block_hash="0xfin", epoch=3) == [{"epoch": 3}]
     for bad in (None, [], [{"epoch": 8}]):
         pages[1] = bad
         with pytest.raises(ConnectionError, match="inconsistent commitment page"):
             client.list_commitments(7, block_hash="0xfin")
+
+
+@pytest.mark.parametrize("stalled, expected", [(False, 3), (True, 1)])
+def test_assign_task_continues_pages_and_stops_on_no_progress(stalled, expected):
+    from types import SimpleNamespace
+
+    client = object.__new__(SubstrateRPCClient)
+    client._signer = object()
+    client._constant = lambda _, name, **kw: {
+        "MaxTasksPerAssignmentCall": 8, "MaxPendingTasksPerEpoch": 64
+    }[name]
+    queue = list(range(19))
+    calls = []
+    client._substrate = SimpleNamespace(compose_call=lambda **kw: kw)
+
+    def query(module, name, params):
+        assert module == "TaskRegistry"
+        return {"TaskAssignments": [], "Tasks": {"epoch": 1},
+                "PendingTasksByEpoch": queue.copy()}[name]
+
+    def submit(call, **kw):
+        assert call["call_params"] == {"epoch": 1, "max_tasks": 8}
+        calls.append(call)
+        if not stalled:
+            queue[:] = queue[8:] + queue[:8]
+        return f"hash-{len(calls)}"
+
+    client._query_value = query
+    client._submit_call = submit
+    assert client.assign_task(18) == f"hash-{expected}"
+    assert len(calls) == expected
