@@ -424,8 +424,8 @@ class PendingCommitmentRecoveryError(RuntimeError):
 _MAX_REPLAY_SEED_WAIT = 5_400.0
 
 
-def _live_seed_context(chain, task_id, shard_index, epoch, *, require_hold=False):
-    """Identify one live attempt. Only a pinned gate can extend its wait."""
+def _live_seed_context(chain, task_id, shard_index, epoch, *, check_gate=False):
+    """Return the live attempt and phase, checking replay at the same head."""
     reader = getattr(chain, "get_finalized_receipt_authority", None)
     if shard_index is None or not callable(reader):
         return None
@@ -450,18 +450,23 @@ def _live_seed_context(chain, task_id, shard_index, epoch, *, require_hold=False
             or not leader
             or not isinstance(head, str)
             or not head
-            or state.get("phase") not in {"Open", "CommitClosed", "SeedFinalized"}
         ):
             return None
-        if require_hold and (
-            state["phase"] != "SeedFinalized"
-            or chain.get_round_audit_pending(
+        phase = state.get("phase")
+        if check_gate:
+            if phase not in {"SeedFinalized", "OpeningsVerified"}:
+                return None
+            pending = chain.get_round_audit_pending(
                 task_id, shard_index=shard_index, block_hash=head
             )
-            is not True
-        ):
+            # Both transitions are atomic in the pallet. A missing value,
+            # an integer or a contradictory phase cannot extend a wait.
+            expected_pending = phase == "SeedFinalized"
+            if pending is not expected_pending:
+                return None
+        elif phase not in {"Open", "CommitClosed", "SeedFinalized"}:
             return None
-        return round_id, attempt, leader
+        return (round_id, attempt, leader), phase
     except Exception:  # noqa: BLE001 - unknown state retains the ordinary timeout
         return None
 
@@ -2744,36 +2749,45 @@ class AggregatorClient:
         The daemon supplies the uploaded shard. Keep polling the existing
         upload during a confirmed on-chain replay, rechecking the attempt
         and gate at each ordinary timeout without resetting the hard cap.
-        Only an actual seed response can advance the data plane.
+        After a confirmed replay release, allow one short handoff to the
+        aggregator. Only an actual seed response can advance the data plane.
         """
         started = time.monotonic()
         deadline = started + timeout
         replay_limit = started + _MAX_REPLAY_SEED_WAIT
         chain = getattr(self, "_chain_client", None)
-        context = _live_seed_context(chain, task_id, shard_index, epoch)
+        initial = _live_seed_context(chain, task_id, shard_index, epoch)
+        context = initial[0] if initial else None
         extended = False
+        released = False
         while True:
             response = self.get_round_sketch_seed(
                 worker_id=worker_id, task_id=task_id, epoch=epoch
             )
             if response.ready:
+                if released:
+                    confirmed = _live_seed_context(
+                        chain, task_id, shard_index, epoch, check_gate=True
+                    )
+                    if confirmed != (context, "OpeningsVerified") or time.monotonic() > deadline:
+                        raise SeedNotReadyTimeout("replay release authority changed or expired")
                 return bytes(response.sketch_seed), [
                     str(worker) for worker in response.dropped_worker_ids
                 ]
             now = time.monotonic()
             if now >= deadline:
-                if (
-                    context is None
-                    or timeout <= 0
-                    or now >= replay_limit
-                    or _live_seed_context(
-                        chain, task_id, shard_index, epoch, require_hold=True
-                    )
-                    != context
-                ):
+                if context is None or timeout <= 0 or now >= replay_limit or released:
                     raise SeedNotReadyTimeout(
                         "timed out waiting for the round sketch seed"
                     )
+                current = _live_seed_context(
+                    chain, task_id, shard_index, epoch, check_gate=True
+                )
+                if current is None or current[0] != context:
+                    raise SeedNotReadyTimeout("replay authority unavailable or changed")
+                released = current[1] == "OpeningsVerified"
+                if released and not extended:
+                    raise SeedNotReadyTimeout("no confirmed replay before seed delay")
                 if not extended:
                     print(
                         json.dumps(
@@ -2789,11 +2803,28 @@ class AggregatorClient:
                         flush=True,
                     )
                     extended = True
-                # Only a successful pinned read can renew the normal
-                # per-round watchdog. A stuck RPC still trips its timer.
-                if round_watchdog is not None:
-                    round_watchdog.arm(epoch=epoch)
-                deadline = min(now + timeout, replay_limit)
+                if released:
+                    # The gate can clear just before the aggregator's next
+                    # seed poll. Stay on the original upload for one short
+                    # handoff, with no watchdog renewal or second extension.
+                    deadline = min(now + min(timeout, 30.0), replay_limit)
+                    print(
+                        json.dumps(
+                            {
+                                "event": "worker_waiting_for_released_seed",
+                                "task_id": task_id,
+                                "shard_index": shard_index,
+                                "epoch": epoch,
+                                "round_id": context[0],
+                                "attempt": context[1],
+                            }
+                        ),
+                        flush=True,
+                    )
+                else:
+                    if round_watchdog is not None:
+                        round_watchdog.arm(epoch=epoch)
+                    deadline = min(now + timeout, replay_limit)
                 # Replay progress is block-paced. Keep the disclosure and
                 # opening pumps running without a five-Hz RPC loop.
                 interval = max(interval, 1.0)
