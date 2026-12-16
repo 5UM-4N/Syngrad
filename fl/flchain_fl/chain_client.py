@@ -1162,6 +1162,12 @@ class InMemoryChainClient:
             return []
         return list(state.get("excluded", []))
 
+    def get_round_audit_pending(
+        self, task_id: int, *, shard_index: int = 0, block_hash: str | None = None
+    ) -> bool:
+        state = self.rounds.get((int(task_id), int(shard_index)))
+        return bool(state and state.get("audit_pending"))
+
     def get_round_exclusion_verdict(
         self,
         task_id: int,
@@ -3385,6 +3391,18 @@ class SubstrateRPCClient:
             "Aggregation", "RoundExcluded", [task_id, int(shard_index)]
         )
         return [str(account) for account in (stored or [])]
+
+    def get_round_audit_pending(
+        self, task_id: int, *, shard_index: int = 0, block_hash: str | None = None
+    ) -> bool:
+        """Whether the frozen cohort still needs conclusive replay verdicts."""
+        pending = self._query_value(
+            "Aggregation", "RoundAuditPending", [int(task_id), int(shard_index)],
+            block_hash=block_hash,
+        )
+        if type(pending) is not bool:
+            raise ConnectionError("round audit gate unavailable")
+        return pending
 
     def get_round_exclusion_verdict(
         self,
@@ -6593,6 +6611,7 @@ class ShardScopedChain:
         "get_round_outcome": "shard_index",
         "get_round_participants": "shard_index",
         "get_round_openings": "shard_index",
+        "get_round_audit_pending": "shard_index",
         "get_canonical_checkpoint": "shard_index",
         "get_round_context_hash": "shard_id",
         "get_proposal_binding_hash": "shard_id",

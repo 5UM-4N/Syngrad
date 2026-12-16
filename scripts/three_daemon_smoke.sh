@@ -75,6 +75,19 @@ if [[ "$SMOKE_STRICT_POTT" == 1 ]]; then
     exit 1
   fi
   export FLCHAIN_POTT=1
+  # Keep the strict success fixture independent of whether heterogeneous
+  # minibatches request a full committee on this single-validator chain.
+  export SMOKE_STRICT_DATA="${SMOKE_STRICT_DATA:-aligned}"
+  case "$SMOKE_STRICT_DATA" in
+    aligned|diverse) ;;
+    *) echo "SMOKE_STRICT_DATA must be aligned or diverse" >&2; exit 1 ;;
+  esac
+else
+  unset SMOKE_STRICT_DATA
+fi
+WORKER_MODULE=flchain_fl.worker
+if [[ "${SMOKE_STRICT_DATA:-}" == aligned ]]; then
+  WORKER_MODULE=scripts.strict_pott_smoke
 fi
 export WORKER_MODEL="$SMOKE_MODEL"
 export MODEL_HASH="$SMOKE_MODEL"
@@ -486,7 +499,7 @@ for ((i = 1; i <= WORKERS; i++)); do
     FLCHAIN_PREPARED_PAYLOAD_DIR="$WORKER_STATE_DIR/prepared-payloads" \
     FLCHAIN_STREAMING="$STREAMING" \
     MAX_ROUNDS=0 ROUND_INTERVAL_SECONDS=3 \
-    "$PYTHON_BIN" -m flchain_fl.worker
+    "$PYTHON_BIN" -m "$WORKER_MODULE"
 done
 fi
 
@@ -629,6 +642,13 @@ while time.time() < deadline:
     for shard in shards:
         checkpoint = chain.get_canonical_checkpoint(task_id, shard_index=shard)
         state = chain.get_round(task_id, shard_index=shard) or {}
+        if state.get("phase") == "SeedFinalized" and chain.get_round_audit_pending(
+            task_id, shard_index=shard, block_hash=chain._get_finalized_head_hash()
+        ):
+            raise SystemExit(
+                f"shard {shard}: cohort replay required, no audit committee in this "
+                "development fixture. Finalization is blocked and evidence retained."
+            )
         reports = None
         if checkpoint is not None:
             # Spec 21: RoundLossReports is keyed (task, shard, round).

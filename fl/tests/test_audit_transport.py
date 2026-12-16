@@ -1487,3 +1487,18 @@ def test_history_pruning_retries_pinned_pages_independently_of_reward_settlement
     chain.task["epoch"] = 5
     pruner.run_once(chain)
     assert calls[-2:] == [("page", TASK_ID, 3), ("audit", TASK_ID, 3)]
+
+
+def test_aligned_smoke_fixture_is_local_only_and_uses_distinct_records(monkeypatch):
+    pytest.importorskip("torch")
+    from scripts.strict_pott_smoke import aligned_trainer, register_aligned_fixture
+
+    monkeypatch.setenv("CHAIN_RPC_URL", "ws://127.0.0.1:9944")
+    monkeypatch.setenv("FLCHAIN_STRICT_DEV_GENESIS", "1")
+    monkeypatch.setenv("FLCHAIN_DEPLOYMENT_MODE", "production")
+    with pytest.raises(RuntimeError, match="local development genesis"):
+        register_aligned_fixture()
+    monkeypatch.setenv("FLCHAIN_DEPLOYMENT_MODE", "local")
+    trainer = aligned_trainer(batch_size=2, max_grad_norm=0.0008)
+    assert len({r["target"].item() for r in trainer.data_loader.records}) == 128
+    assert trainer.train_steps(50).num_steps == 50

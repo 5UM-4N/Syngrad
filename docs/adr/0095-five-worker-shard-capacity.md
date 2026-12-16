@@ -93,3 +93,22 @@ genesis, drained upgrade markers and repeated hooks in tests. Rehearse
 real spec-54 snapshots and successive runtime binaries before release.
 Do not infer production throughput, operator independence or calibrated
 audit policy from these fixtures.
+
+## Reading the development smoke
+
+A strict run with independently sampled demo minibatches recorded five
+transcripts and five openings but stayed in `SeedFinalized`. A pending
+cohort audit holds exactly that phase. The development chain has no
+seven-verifier replay committee. The leader now yields to the operator
+crank when `RoundAuditPending` is true. A pending audit fails the smoke
+explicitly instead of reporting successful closure.
+
+For a reproducible positive test, the strict fixture uses a local-only
+demo-v2 trainer with 128 distinct observations of a common synthetic input.
+Sampling, SGD, model, clipping, commitments, MAD, threshold unmasking and
+held-out evaluation stay enabled. The trainer has its own runtime fingerprint.
+Set `SMOKE_STRICT_POTT=1 SMOKE_STRICT_DATA=diverse` for the original
+heterogeneous workload. A trigger there needs replay infrastructure or
+an abort. The five-holder pallet test checks a flagged cohort with no
+verdict through the evidence deadline. Neither fixture measures detector
+false positives or validates the production audit policy.

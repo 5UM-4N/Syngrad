@@ -5877,14 +5877,21 @@ fn s6a_scores_the_cohort_and_flags_a_coordinate_wise_outlier() {
 }
 
 #[test]
-fn five_holder_policy_requires_replay_below_five_actual_openings() {
-    for n in 3u64..=5 {
+fn five_holder_policy_checks_actual_openings_and_holds_flagged_cohorts() {
+    for (n, flagged) in [(3u64, false), (4, false), (5, false), (5, true)] {
         new_test_ext().execute_with(|| {
             let task = setup_v2_task();
             AssignmentCohort::set(5);
             let epoch = TaskRegistry::tasks(task).unwrap().epoch;
             let vectors: Vec<_> = (1..=n)
-                .map(|w| worker_vector(vec![10, -20, 30, -4, 5, 60, -7, 8], w as u8))
+                .map(|w| {
+                    let data = if flagged && w == 5 {
+                        vec![9_000; 8]
+                    } else {
+                        vec![10, -20, 30, -4, 5, 60, -7, 8]
+                    };
+                    worker_vector(data, w as u8)
+                })
                 .collect();
             for (w, v) in (1..=n).zip(&vectors) {
                 register_v2_commitment(task, epoch, info_for(w, v));
@@ -5902,7 +5909,19 @@ fn five_holder_policy_requires_replay_below_five_actual_openings() {
                 task,
                 vec![]
             ));
-            assert_eq!(Aggregation::round_audit_pending(task, 0), n < 5);
+            assert_eq!(Aggregation::round_audit_pending(task, 0), n < 5 || flagged);
+            if flagged {
+                let phase = Aggregation::rounds(task, 0).unwrap();
+                assert_eq!(phase.phase, RoundPhase::SeedFinalized);
+                assert_eq!(Aggregation::round_participants(task, 0).unwrap().len(), 5);
+                let before = aggregator_bond(leader);
+                System::set_block_number(phase.phase_deadline + 1);
+                assert_ok!(Aggregation::crank_round(RuntimeOrigin::signed(99), task));
+                assert!(Aggregation::aborted_audit_epoch(task, epoch));
+                assert!(Aggregation::canonical_checkpoint(task, 0).is_none());
+                assert_eq!(aggregator_bond(leader), before);
+                return;
+            }
             if n < 5 {
                 ANOMALY_VERDICTS.with(|r| *r.borrow_mut() = (1..n).map(|w| (w, true)).collect());
                 assert_ok!(Aggregation::crank_round(RuntimeOrigin::signed(99), task));

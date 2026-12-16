@@ -2611,3 +2611,23 @@ def test_assign_task_continues_pages_and_stops_on_no_progress(stalled, expected)
     client._submit_call = submit
     assert client.assign_task(18) == f"hash-{expected}"
     assert len(calls) == expected
+
+
+def test_round_audit_pending_pins_shard_and_rejects_unknown():
+    from flchain_fl.chain_client import ShardScopedChain
+
+    client = object.__new__(SubstrateRPCClient)
+    scoped = ShardScopedChain(client, 3)
+    answers = iter([False, True, None])
+
+    def query(module, storage, keys, *, block_hash):
+        assert (module, storage, keys, block_hash) == (
+            "Aggregation", "RoundAuditPending", [7, 3], "0xfinal"
+        )
+        return next(answers)
+
+    client._query_value = query
+    assert not scoped.get_round_audit_pending(7, block_hash="0xfinal")
+    assert scoped.get_round_audit_pending(7, block_hash="0xfinal")
+    with pytest.raises(ConnectionError):
+        scoped.get_round_audit_pending(7, block_hash="0xfinal")
