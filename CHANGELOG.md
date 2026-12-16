@@ -46,7 +46,9 @@ Version tags use the `vX.Y.Z` format.
   cannot interrupt those paths. Recognize retired base committees during
   the challenge window without inferring a final verdict.
   Keep the existing vector upload while the same finalized attempt is
-  held for replay. Check unique chunk receipts with the normal watchdog.
+  held for replay. Allow one bounded handoff after an observed release
+  while the aggregator publishes its seed. Revalidate the original live
+  attempt before using it. Keep the one-receipt-per-chunk rehearsal.
   See [committee replay](docs/testing/committee-replay.md).
 
 ### Runtime spec 57 / FL 14: worker-signed commitment batches (ADR 0094)

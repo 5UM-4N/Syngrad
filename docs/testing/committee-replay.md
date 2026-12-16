@@ -77,7 +77,13 @@ epoch, shard, round, attempt and leader. At the ordinary 60-second seed
 timeout it reads the live authority again and queries `RoundAuditPending`
 at that same finalized head. Only the original attempt in `SeedFinalized`
 with an explicit true gate gets another poll interval and a watchdog
-renewal. The worker keeps pumping openings and audit disclosures. Its
+renewal. Once a hold has been observed, the same live attempt in
+`OpeningsVerified` with an explicit false gate can wait once for the
+aggregator to publish the seed. This uses the smaller of 30 seconds,
+one ordinary interval and the remaining absolute budget. It cannot
+renew the watchdog. A seed received during this handoff must still
+match the finalized release context before the worker sends an opening.
+The worker keeps pumping openings and audit disclosures. Its
 absolute wait limit is 5,400 seconds from the start of this seed wait.
 A missing read, a changed attempt or a dropped connection leaves normal
 recovery in charge. A blocked RPC still has the watchdog as a backstop.
@@ -87,6 +93,13 @@ Under the fault-free transport in the honest and four-opening cases, the
 rehearsal requires one signed payload receipt per unique chunk and one
 completion receipt per worker. On the earlier four-opening build, 153 seed
 timeouts led to 157 signed payload receipts for four one-chunk uploads.
+A [hosted honest run](https://github.com/PatrickEleeve/Syngrad/actions/runs/49909566211/job/153869864262)
+at `6846e5f` completed 175 replay steps and advanced to epoch three.
+Four workers logged a seed timeout and resumed. The receipt check failed
+on the first worker with two receipts for one chunk. The logs do not
+pin the exact phase of those timeouts. A virtual-clock regression covers
+the boundary where release precedes the seed response by one poll, plus
+authority changes, unavailable reads and a permanently missing seed.
 These counts describe the fixture and do not measure WAN traffic.
 
 The operator checks a finalized snapshot before sending an Aggregation
