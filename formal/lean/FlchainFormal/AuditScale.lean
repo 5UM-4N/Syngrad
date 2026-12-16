@@ -65,6 +65,13 @@ step has the same cost bound), the audit randomness being unknown when the worke
 (the deviation is fixed before the draw), collision resistance, at least 4 honest members
 of 7, the accuracy `ν` of non-linear library functions, and that a worker can re-run its
 own step deterministically to answer an audit.
+
+Scope. A one-step site audit would require a distinct policy, adversary model
+and cost measurements. The deployed PASS rule replays all five selected
+steps. Count wrong verdicts, blocked verdicts and unavailable challenges
+separately. Evidence must be available. Neither non-expansion of a full
+Muon iteration nor the cost assumptions for that optimizer follow from
+a dot-product error bound. Re-establish both for the actual workload.
 -/
 
 namespace FlchainFormal.AuditScale
@@ -1946,5 +1953,13 @@ theorem drift_attained {τ : Rat} (hτ : 0 ≤ τ) (θ0 : Rat) (k : Nat) :
 #print axioms drift_attained
 #print axioms epoch_brackets
 #print axioms old_and_ratio_brackets
+
+/-- The four-honest research premise does not ensure a live base verdict.
+    With three silent members neither side need reach the current threshold. -/
+theorem live_quorum_boundary :
+    (2 * 7 + 2) / 3 = (5 : Nat) ∧ 7 - 3 < (5 : Nat) ∧ 7 - 2 ≥ (5 : Nat) := by
+  decide
+
+#print axioms live_quorum_boundary
 
 end FlchainFormal.AuditScale

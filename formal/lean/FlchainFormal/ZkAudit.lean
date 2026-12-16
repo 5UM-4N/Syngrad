@@ -27,9 +27,13 @@ that are mathematics rather than cryptography:
    `zk_audit_deters`): a deviation inside a drawn micro-batch is caught unless the
    cryptography fails; one wrong value per step, which today's element sampling almost never
    sees, is caught with probability at least `(1-ε)/16` per audit.
-7. Who must be honest (`exists_failing_check`, `committee_capture`): an invalid proof has a
-   failing check that one challenger can point to, so the committee needs one honest member
-   instead of four of seven.
+7. A failed Boolean list contains a false entry. A hypothetical direct
+   fraud-proof design would also need an authenticated check index, openings
+   against the committed transcript, data availability during a bounded
+   challenge window and a metered chain verifier. Missing evidence leaves
+   the outcome inconclusive. The current challenge uses a second committee.
+   There is no zero-knowledge masking proof, prover memory bound or hardware
+   measurement here. Treat privacy and single-challenger recovery as goals.
 
 Assumed, not proved: the polynomial commitment is binding (stated as an injective opening,
 as `AuditScale` does for Merkle trees), Fiat–Shamir with an unpredictable beacon, the root
@@ -487,9 +491,7 @@ theorem tolerance_gain : (9 / 16 : Rat) * 3 < (1 - 1 / 2 ^ 100) * 3 := by grind
 
 /-! ## 7. Who has to be honest -/
 
-/-- **One challenger suffices.**  A proof is accepted when every check of the deterministic
-verifier passes; if it is invalid, some check fails, and naming it is a fraud proof the chain
-can recompute alone (one field equation or one Merkle path). -/
+/-- Logical existence only. No construction or cost bound for a witness. -/
 theorem exists_failing_check (checks : List Bool) (h : checks.all id = false) :
     ∃ b ∈ checks, b = false := by
   induction checks with
@@ -502,15 +504,23 @@ theorem exists_failing_check (checks : List Bool) (h : checks.all id = false) :
           rcases ih h with ⟨b, hb, hb'⟩
           exact ⟨b, by simp [hb], hb'⟩
 
-/-- **Committee capture, numbers.**  With 7 members drawn independently and each dishonest
-with probability `1/3`, the sampled audit (which needs at least 4 honest) is captured when
-4 or more are dishonest: `379/2187 ≈ 17%`.  A proof-based audit (which needs one honest
-challenger) is captured only when all 7 are dishonest: `1/2187 ≈ 0.05%`. -/
+/-- Compare a hypothetical four-vote majority with a system in which a single
+honest challenger can prove a fraud directly. These are independent draws.
+Actual draws are without replacement and need five matching votes out of
+seven. Three silent members can block a verdict (see live_quorum_boundary). -/
 theorem committee_capture :
     (35 : Rat) * (1 / 3) ^ 4 * (2 / 3) ^ 3 + 21 * (1 / 3) ^ 5 * (2 / 3) ^ 2
       + 7 * (1 / 3) ^ 6 * (2 / 3) + (1 / 3) ^ 7 = 379 / 2187 ∧
     ((1 : Rat) / 3) ^ 7 = 1 / 2187 := by
   constructor <;> grind
+
+/-- Illustrative independent draws only. With p=1/3, distinguish at least
+    five dishonest votes from at least three potential blockers. -/
+theorem iid_vote_tails :
+    21 * 4 + 7 * 2 + 1 = (99 : Nat) ∧
+    35 * 16 + 35 * 8 + 99 = (939 : Nat) ∧ 3^7 = (2187 : Nat) := by decide
+
+#print axioms iid_vote_tails
 
 end FlchainFormal.ZkAudit
 

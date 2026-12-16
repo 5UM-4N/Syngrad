@@ -18,8 +18,8 @@ Version tags use the `vX.Y.Z` format.
   equivalent to the `AuditScale` tolerance (and an honest worker can always
   produce them), round-by-round soundness `n·d/|F|` with a reference-size
   bound below 2^-100, that one wrong value per step is caught with
-  probability at least (1-ε)/16 per audit against at most 2/n today, and
-  that one honest challenger suffices. Polynomial commitment binding,
+  probability at least (1-ε)/16 per audit under the sampling assumptions, and
+  existence of a failed Boolean check. No on-chain witness or privacy proof is supplied. Polynomial commitment binding,
   Fiat-Shamir and the univariate root bound are premises.
 - Add `formal/lean/FlchainFormal/AuditScale.lean`, a design study (no runtime,
   wire or protocol change) for a sampled element-level trace audit. It proves
