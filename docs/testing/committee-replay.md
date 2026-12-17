@@ -77,12 +77,16 @@ epoch, shard, round, attempt and leader. At the ordinary 60-second seed
 timeout it reads the live authority again and queries `RoundAuditPending`
 at that same finalized head. Only the original attempt in `SeedFinalized`
 with an explicit true gate gets another poll interval and a watchdog
-renewal. Once a hold has been observed, the same live attempt in
-`OpeningsVerified` with an explicit false gate can wait once for the
-aggregator to publish the seed. This uses the smaller of 30 seconds,
-one ordinary interval and the remaining absolute budget. It cannot
-renew the watchdog. A seed received during this handoff must still
-match the finalized release context before the worker sends an opening.
+renewal. After a confirmed hold, the same live attempt in
+`OpeningsVerified` with an explicit false gate can keep its upload while
+waiting for the seed. The worker reads the block number at that same
+finalized head. Each poll window uses the smaller of 30 seconds, one
+ordinary interval and the remaining absolute budget. Another window
+requires a strictly higher finalized block below the original
+`phase_deadline`. A release never renews the watchdog. Before sending an
+opening the worker rechecks the original authority, gate, deadline and
+non-regression of the finalized height, even if the seed was the first
+indication that the hold might have cleared.
 The worker keeps pumping openings and audit disclosures. Its
 absolute wait limit is 5,400 seconds from the start of this seed wait.
 A missing read, a changed attempt or a dropped connection leaves normal
@@ -97,10 +101,21 @@ A [hosted honest run](https://github.com/PatrickEleeve/Syngrad/actions/runs/4990
 at `6846e5f` completed 175 replay steps and advanced to epoch three.
 Four workers logged a seed timeout and resumed. The receipt check failed
 on the first worker with two receipts for one chunk. The logs do not
-pin the exact phase of those timeouts. A virtual-clock regression covers
-the boundary where release precedes the seed response by one poll, plus
-authority changes, unavailable reads and a permanently missing seed.
-These counts describe the fixture and do not measure WAN traffic.
+pin the exact phase of those timeouts.
+
+A single 30-second grace period then proved insufficient. The
+[five-worker run](https://github.com/PatrickEleeve/Syngrad/actions/runs/49934774897/job/153935464729)
+and the [four-opening run](https://github.com/PatrickEleeve/Syngrad/actions/runs/49940757366/job/153942405321)
+both logged release followed by timeout and duplicate payload receipts.
+The elapsed time between chain phases includes more than seed delivery.
+The rehearsal now reports each worker's first observed release to
+accepted seed (`handoff_ms`) and the time from the aggregator's observed
+release to the worker's validated seed (`after_refresh_ms`) when those
+observations exist on the same host. A single hold, a validated seed and
+zero seed timeouts are required for each participating worker, in addition
+to the receipt checks. Virtual-clock tests cover delays of 31, 84 and 97
+seconds, stalled or regressing finality, authority changes, missing reads
+and a permanently missing seed. These tests do not measure WAN traffic.
 
 The operator checks a finalized snapshot before sending an Aggregation
 crank. A live phase waits until its deadline. A pending replay also wakes

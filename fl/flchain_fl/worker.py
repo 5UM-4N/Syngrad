@@ -424,8 +424,14 @@ class PendingCommitmentRecoveryError(RuntimeError):
 _MAX_REPLAY_SEED_WAIT = 5_400.0
 
 
+@dataclass(frozen=True)
+class _SeedRelease:
+    height: int
+    deadline: int
+
+
 def _live_seed_context(chain, task_id, shard_index, epoch, *, check_gate=False):
-    """Return the live attempt and phase, checking replay at the same head."""
+    """Read the live identity and, when requested, its finalized release."""
     reader = getattr(chain, "get_finalized_receipt_authority", None)
     if shard_index is None or not callable(reader):
         return None
@@ -466,7 +472,20 @@ def _live_seed_context(chain, task_id, shard_index, epoch, *, check_gate=False):
                 return None
         elif phase not in {"Open", "CommitClosed", "SeedFinalized"}:
             return None
-        return (round_id, attempt, leader), phase
+        release = None
+        if check_gate and phase == "OpeningsVerified":
+            # Bind the phase deadline and the audit bit to exactly the same
+            # finalized header. Never use the best height or a fresh head.
+            deadline = state.get("phase_deadline")
+            height = chain.get_block_number_at(head)
+            if (
+                type(height) is not int
+                or type(deadline) is not int
+                or not 0 < height < deadline < 2**64
+            ):
+                return None
+            release = _SeedRelease(height, deadline)
+        return (round_id, attempt, leader), release
     except Exception:  # noqa: BLE001 - unknown state retains the ordinary timeout
         return None
 
@@ -2749,8 +2768,8 @@ class AggregatorClient:
         The daemon supplies the uploaded shard. Keep polling the existing
         upload during a confirmed on-chain replay, rechecking the attempt
         and gate at each ordinary timeout without resetting the hard cap.
-        After a confirmed replay release, allow one short handoff to the
-        aggregator. Only an actual seed response can advance the data plane.
+        A released round still needs an actual seed from the aggregator.
+        Recheck it at least every 30 s, without rearming the watchdog.
         """
         started = time.monotonic()
         deadline = started + timeout
@@ -2759,34 +2778,67 @@ class AggregatorClient:
         initial = _live_seed_context(chain, task_id, shard_index, epoch)
         context = initial[0] if initial else None
         extended = False
-        released = False
+        release: _SeedRelease | None = None
+
+        def gate():
+            current = _live_seed_context(chain, task_id, shard_index, epoch, check_gate=True)
+            if current is None or current[0] != context:
+                raise SeedNotReadyTimeout("replay authority unavailable or changed")
+            witness = current[1]
+            if release is not None and (
+                witness is None
+                or witness.deadline != release.deadline
+                or witness.height < release.height
+            ):
+                raise SeedNotReadyTimeout("replay release changed or expired")
+            return witness
+
+        def report(event, witness):
+            print(
+                json.dumps(
+                    {
+                        "event": event,
+                        "task_id": task_id,
+                        "shard_index": shard_index,
+                        "epoch": epoch,
+                        "round_id": context[0],
+                        "attempt": context[1],
+                        "height": witness.height,
+                        "phase_deadline": witness.deadline,
+                        "monotonic_ms": int(time.monotonic() * 1000),
+                    }
+                ),
+                flush=True,
+            )
+
         while True:
+            if extended and time.monotonic() >= replay_limit:
+                raise SeedNotReadyTimeout("absolute replay wait expired")
             response = self.get_round_sketch_seed(
                 worker_id=worker_id, task_id=task_id, epoch=epoch
             )
             if response.ready:
-                if released:
-                    confirmed = _live_seed_context(
-                        chain, task_id, shard_index, epoch, check_gate=True
-                    )
-                    if confirmed != (context, "OpeningsVerified") or time.monotonic() > deadline:
-                        raise SeedNotReadyTimeout("replay release authority changed or expired")
+                if extended:
+                    confirmed = gate()
+                    now = time.monotonic()
+                    if confirmed is None or now >= replay_limit:
+                        raise SeedNotReadyTimeout("seed outside the confirmed replay release")
+                    # An RPC can straddle a poll boundary. Even a ready seed
+                    # needs fresh progress if the last release check expired.
+                    if release is not None and now > deadline and confirmed.height <= release.height:
+                        raise SeedNotReadyTimeout("finality stalled after replay release")
+                    report("worker_replay_seed_received", confirmed)
                 return bytes(response.sketch_seed), [
                     str(worker) for worker in response.dropped_worker_ids
                 ]
             now = time.monotonic()
             if now >= deadline:
-                if context is None or timeout <= 0 or now >= replay_limit or released:
-                    raise SeedNotReadyTimeout(
-                        "timed out waiting for the round sketch seed"
-                    )
-                current = _live_seed_context(
-                    chain, task_id, shard_index, epoch, check_gate=True
-                )
-                if current is None or current[0] != context:
-                    raise SeedNotReadyTimeout("replay authority unavailable or changed")
-                released = current[1] == "OpeningsVerified"
-                if released and not extended:
+                if context is None or timeout <= 0 or now >= replay_limit:
+                    raise SeedNotReadyTimeout("timed out waiting for the round sketch seed")
+                current = gate()
+                if time.monotonic() >= replay_limit:
+                    raise SeedNotReadyTimeout("absolute replay wait expired")
+                if current is not None and not extended:
                     raise SeedNotReadyTimeout("no confirmed replay before seed delay")
                 if not extended:
                     print(
@@ -2803,24 +2855,18 @@ class AggregatorClient:
                         flush=True,
                     )
                     extended = True
-                if released:
-                    # The gate can clear just before the aggregator's next
-                    # seed poll. Stay on the original upload for one short
-                    # handoff, with no watchdog renewal or second extension.
-                    deadline = min(now + min(timeout, 30.0), replay_limit)
-                    print(
-                        json.dumps(
-                            {
-                                "event": "worker_waiting_for_released_seed",
-                                "task_id": task_id,
-                                "shard_index": shard_index,
-                                "epoch": epoch,
-                                "round_id": context[0],
-                                "attempt": context[1],
-                            }
-                        ),
-                        flush=True,
+                if current is not None:
+                    # An upload is acknowledged. The same release can cover
+                    # another read-only poll window only if finality advanced
+                    # within the original on-chain phase. No watchdog renewal.
+                    if release is not None and current.height <= release.height:
+                        raise SeedNotReadyTimeout("finality stalled after replay release")
+                    event = "worker_waiting_for_released_seed" if release is None else (
+                        "worker_awaiting_seed_progress"
                     )
+                    release = current
+                    deadline = min(now + min(timeout, 30.0), replay_limit)
+                    report(event, release)
                 else:
                     if round_watchdog is not None:
                         round_watchdog.arm(epoch=epoch)
