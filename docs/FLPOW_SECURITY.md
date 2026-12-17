@@ -995,10 +995,12 @@ audit reveals while waiting for the aggregate. Only a finalized hold for
 the same live epoch, shard, round, attempt and leader extends the seed
 wait. The worker rechecks the gate at the authority's finalized head
 before renewing the watchdog. After this hold, a finalized transition
-to `OpeningsVerified` with the gate explicitly false allows a single
-seed handoff of at most 30 seconds, inside the existing wait limit.
-This handoff does not renew the watchdog. Recheck the original live
-authority and gate before accepting a seed received during the handoff.
+to `OpeningsVerified` with the gate explicitly false allows seed polling
+in windows of at most 30 seconds within the existing wait limit. Further
+windows require strictly advancing finality below the unchanged phase
+deadline. Pin the phase, gate and height to one finalized hash per check.
+Release never renews the watchdog. A seed after any hold requires a fresh
+check of the original live authority and release before an opening.
 A hold never authorizes an opening, completion or vote. The leader waits
 for commit quiescence before fixing the seed. The aggregator refreshes the finalized
 round and evidence status per shard outside the service lock. A nonempty
