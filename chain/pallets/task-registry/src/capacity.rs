@@ -38,7 +38,11 @@ fn checked_read<D: DecodeAll, T: Config>(key: &[u8]) -> Result<Option<D>, Dispat
 
 // A ValueQuery decode failure must never turn an occupied slot into free capacity.
 fn occupied<T: Config>(id: &T::AccountId) -> Result<u32, DispatchError> {
-    Ok(checked_read::<u32, T>(&WorkerAssignedShards::<T>::hashed_key_for(id))?.unwrap_or(0))
+    match checked_read::<u32, T>(&WorkerAssignedShards::<T>::hashed_key_for(id))? {
+        None => Ok(0),
+        Some(0) => Err(Error::<T>::AssignmentCapacityInvariant.into()),
+        Some(used) => Ok(used),
+    }
 }
 
 /// An account can hold multiple shards, never two positions in one shard.
@@ -190,7 +194,7 @@ pub(crate) fn release_assignments<T: Config>(task_id: TaskId, shards: u16) -> Di
 }
 
 pub(crate) fn migrate_occupancy<T: Config>() -> Weight {
-    let read = T::DbWeight::get().reads(1);
+    let read = crate::weights::migration_probe::<T>();
     if AssignmentMigrationBlocked::<T>::exists() {
         return read;
     }
@@ -210,6 +214,18 @@ pub(crate) fn migrate_occupancy<T: Config>() -> Weight {
 fn migrate_page<T: Config>() -> DispatchResult {
     let prefix = TaskAssignments::<T>::final_prefix();
     let cursor = checked_read::<TaskId, T>(&AssignmentMigrateCursor::<T>::hashed_key())?;
+    // next_key is strictly greater than the supplied key. Never skip a
+    // malformed entry equal to a bare map prefix. A committed nonempty
+    // page always leaves both a cursor and a nonempty destination.
+    let destination = WorkerAssignedShards::<T>::final_prefix();
+    let has_counters =
+        sp_io::storage::next_key(&destination).is_some_and(|key| key.starts_with(&destination));
+    ensure!(
+        !sp_io::storage::exists(&prefix)
+            && !sp_io::storage::exists(&destination)
+            && has_counters == cursor.is_some(),
+        Error::<T>::AssignmentCapacityInvariant
+    );
     let mut previous = match cursor {
         Some(id) => {
             ensure!(
@@ -218,16 +234,7 @@ fn migrate_page<T: Config>() -> DispatchResult {
             );
             TaskAssignments::<T>::hashed_key_for(id)
         }
-        None => {
-            // Refuse an ambiguous restart over a partially seeded index.
-            let destination = WorkerAssignedShards::<T>::final_prefix();
-            ensure!(
-                !sp_io::storage::next_key(&destination)
-                    .is_some_and(|key| key.starts_with(&destination)),
-                Error::<T>::AssignmentCapacityInvariant
-            );
-            prefix.to_vec()
-        }
+        None => prefix.to_vec(),
     };
     for _ in 0..MIGRATION_TASKS_PER_PAGE {
         let Some(key) = sp_io::storage::next_key(&previous).filter(|k| k.starts_with(&prefix))

@@ -365,7 +365,7 @@ def occupancy_state(chain, head):
         (cursor is None if ready else type(cursor) is int and cursor >= 0),
         "occupancy cursor does not match the version",
     )
-    return dict(marker=marker, cursor=cursor, ready=ready)
+    return {"marker": marker, "cursor": cursor, "ready": ready}
 
 
 def checked_occupancy(chain, head, workers, expected):
@@ -511,16 +511,16 @@ def rehearse_occupied(binaries, specs, code, hashes, output, work):
             "retained assignments or pending queue changed on restart",
         )
         counts = checked_occupancy(chain, head, workers, 9)
-    return dict(
-        source=source,
-        installed_at=changed,
-        pages=history,
-        assignments=rows,
-        pending=[9],
-        attempted=confirmed,
-        restarted_at=head,
-        occupancy=counts,
-    )
+    return {
+        "source": source,
+        "installed_at": changed,
+        "pages": history,
+        "assignments": rows,
+        "pending": [9],
+        "attempted": confirmed,
+        "restarted_at": head,
+        "occupancy": counts,
+    }
 
 
 def verify_drain(chain, head, spec):

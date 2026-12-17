@@ -1764,11 +1764,21 @@ mod tests {
                 TaskRegistry::complete_task(RuntimeOrigin::signed(account(9)), 0),
                 flchain_task_registry::Error::<Runtime>::TaskCompletionInFlight,
             );
+            for row in &assignments {
+                assert_eq!(TaskRegistry::worker_assigned_shards(&row.worker_id), 1);
+            }
             flchain_rewards::UnsettledRewardEpochsByTask::<Runtime>::remove(0);
             assert_ok!(TaskRegistry::complete_task(
                 RuntimeOrigin::signed(account(9)),
                 0,
             ));
+            for row in &assignments {
+                assert!(
+                    !flchain_task_registry::WorkerAssignedShards::<Runtime>::contains_key(
+                        &row.worker_id
+                    )
+                );
+            }
         });
     }
 
@@ -1784,6 +1794,7 @@ mod tests {
         for stepped in [false, true] {
             new_test_ext().execute_with(|| {
                 StorageVersion::new(0).put::<FlPow>();
+                StorageVersion::new(1).put::<TaskRegistry>();
                 flchain_task_registry::VerifierFingerprintIndexBuilt::<Runtime>::kill();
                 let worker = account(44);
                 fund(&worker, 1_000_000);
@@ -1801,6 +1812,10 @@ mod tests {
                 let _ = <FlPow as Hooks<_>>::on_runtime_upgrade();
                 let _ = <TaskRegistry as Hooks<_>>::on_runtime_upgrade();
                 assert_eq!(StorageVersion::get::<FlPow>(), StorageVersion::new(1));
+                assert_eq!(
+                    StorageVersion::get::<TaskRegistry>(),
+                    StorageVersion::new(2)
+                );
                 assert!(flchain_task_registry::VerifierFingerprintIndexBuilt::<
                     Runtime,
                 >::get());
@@ -1913,6 +1928,43 @@ mod tests {
             for task in 4..64 {
                 assert!(TaskRegistry::task_assignments(task).is_empty());
             }
+            // Replay the same 320 retained rows as a spec 58 database. Both
+            // hooks may run in one block. An exact multiple of the page size
+            // requires a final prefix probe before the index becomes usable.
+            use flchain_task_registry::WeightInfo as _;
+            use frame_support::traits::{Hooks, StorageVersion};
+            type Counts = flchain_task_registry::WorkerAssignedShards<Runtime>;
+            type Weights = flchain_task_registry::weights::SubstrateWeight<Runtime>;
+            for worker in &workers {
+                Counts::remove(worker);
+            }
+            StorageVersion::new(1).put::<TaskRegistry>();
+            let first = <TaskRegistry as Hooks<_>>::on_runtime_upgrade();
+            assert_eq!(Counts::iter().count(), 160);
+            let full_page = <TaskRegistry as Hooks<_>>::on_initialize(1);
+            assert_eq!(Counts::iter().count(), 320);
+            assert_eq!(
+                StorageVersion::get::<TaskRegistry>(),
+                StorageVersion::new(1)
+            );
+            assert_eq!(TaskRegistry::auto_assign_pending_tasks_bounded(1, 8), 0);
+            assert_eq!(TaskRegistry::pending_tasks_by_epoch(1)[0], 16);
+            let last = <TaskRegistry as Hooks<_>>::on_initialize(2);
+            assert_eq!(
+                StorageVersion::get::<TaskRegistry>(),
+                StorageVersion::new(2)
+            );
+            let idle = <TaskRegistry as Hooks<_>>::on_initialize(3);
+            assert!(idle.ref_time() > 0 && idle.proof_size() >= 4096);
+            assert_eq!(
+                full_page,
+                Weights::migrate_assignments(2, 80).saturating_add(idle.saturating_mul(2))
+            );
+            assert_eq!(full_page, last);
+            assert!(full_page.all_lte(first));
+            for worker in &workers {
+                assert_eq!(TaskRegistry::worker_assigned_shards(worker), 1);
+            }
             let creator = RuntimeOrigin::signed(account(9));
             assert_ok!(TaskRegistry::request_task_completion(creator.clone(), 0));
             let ready = TaskRegistry::task_completion_request(0)
@@ -1934,8 +1986,28 @@ mod tests {
             assert_eq!(TaskRegistry::auto_assign_pending_tasks_bounded(1, 8), 1);
             assert_eq!(TaskRegistry::task_assignments(16).len(), 80);
             assert_eq!(TaskRegistry::pending_tasks_by_epoch(1).len(), 59);
-            for who in workers {
+            // Advertising two additional slots each allows a full page.
+            // Retain all prior reservations while updating the declarations.
+            for who in &workers {
                 assert_eq!(TaskRegistry::worker_assigned_shards(who), 1);
+                assert_ok!(TaskRegistry::register_worker(
+                    RuntimeOrigin::signed(who.clone()),
+                    48,
+                    2500,
+                    9500,
+                    3
+                ));
+                assert_eq!(TaskRegistry::worker_assigned_shards(who), 1);
+            }
+            let started = std::time::Instant::now();
+            assert_ok!(TaskRegistry::auto_assign_epoch_tasks(creator, 1, u32::MAX));
+            std::println!(
+                "native test externalities, 320 workers x 8 tasks x 80 new placements: {:?}",
+                started.elapsed()
+            );
+            assert_eq!(TaskRegistry::pending_tasks_by_epoch(1).len(), 51);
+            for who in workers {
+                assert_eq!(TaskRegistry::worker_assigned_shards(who), 3);
             }
         });
     }

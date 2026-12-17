@@ -228,6 +228,11 @@ fn damaged_counters_and_orphan_rows_cannot_be_reused() {
             Error::<Test>::AssignmentCapacityInvariant
         );
         assert_eq!(TaskRegistry::auto_assign_pending_tasks_bounded(1, 2), 0);
+        WorkerAssignedShards::<Test>::insert(1, 0);
+        assert_noop!(
+            TaskRegistry::assign_task(RuntimeOrigin::signed(CREATOR), 1),
+            Error::<Test>::AssignmentCapacityInvariant
+        );
         WorkerAssignedShards::<Test>::insert(1, 1);
         TaskAssignments::<Test>::insert(1, TaskRegistry::task_assignments(0));
         assert_noop!(
@@ -354,7 +359,7 @@ fn malformed_legacy_page_is_atomic_and_blocks_retries_until_repaired() {
 
 #[test]
 fn migration_rejects_bad_keys_duplicate_rows_invalid_cursor_and_dirty_destination() {
-    for case in 0..5 {
+    for case in 0..10 {
         new_test_ext().execute_with(|| {
             legacy();
             match case {
@@ -369,7 +374,18 @@ fn migration_rejects_bad_keys_duplicate_rows_invalid_cursor_and_dirty_destinatio
                 }),
                 2 => sp_io::storage::set(&AssignmentMigrateCursor::<Test>::hashed_key(), &[1]),
                 3 => WorkerAssignedShards::<Test>::insert(1, 1),
-                _ => crate::Tasks::<Test>::remove(0),
+                4 => crate::Tasks::<Test>::remove(0),
+                5 => sp_io::storage::set(&TaskAssignments::<Test>::final_prefix(), &[0]),
+                6 => sp_io::storage::set(&WorkerAssignedShards::<Test>::final_prefix(), &[0]),
+                7 => AssignmentMigrateCursor::<Test>::put(0), // No counters.
+                8 => {
+                    AssignmentMigrateCursor::<Test>::put(99); // Missing source.
+                    WorkerAssignedShards::<Test>::insert(1, 2);
+                }
+                _ => {
+                    let _ = <TaskRegistry as Hooks<u64>>::on_runtime_upgrade();
+                    WorkerAssignedShards::<Test>::insert(1, u32::MAX);
+                }
             }
             for block in 1..=4 {
                 let _ = <TaskRegistry as Hooks<u64>>::on_initialize(block);

@@ -24,6 +24,14 @@ const US: u64 = 1_000_000;
 const POOL_ENTRY: u64 = 16 * US;
 const PLACEMENT: u64 = 32 * US;
 
+/// The storage-version check still reads one key after backfill completes.
+/// The blocked flag is an independent probe while the walk is in progress.
+pub(crate) fn migration_probe<T: frame_system::Config>() -> Weight {
+    T::DbWeight::get()
+        .reads(1)
+        .saturating_add(Weight::from_parts(US, SCHEDULER_PROOF_BYTES_PER_ITEM))
+}
+
 fn migration_work(tasks: u32, max_assignments: u32) -> Weight {
     let rows = u64::from(tasks).saturating_mul(u64::from(max_assignments));
     Weight::from_parts(

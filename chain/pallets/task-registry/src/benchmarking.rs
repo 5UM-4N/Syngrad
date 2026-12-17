@@ -9,6 +9,10 @@ fn placements<T: Config>() -> u32 {
 }
 
 fn populate<T: Config>(capacity: u16) {
+    // The standalone runner uses --genesis-builder=none. Seed the same
+    // version as fresh genesis before the measured dispatch. The migration
+    // case explicitly downgrades the marker after creating legacy rows.
+    crate::pallet::STORAGE_VERSION.put::<Pallet<T>>();
     let mut workers = BoundedVec::<T::AccountId, T::MaxActiveWorkers>::default();
     let declarations = RuntimeFingerprints::try_from(
         (1..=MAX_RUNTIME_FINGERPRINTS)

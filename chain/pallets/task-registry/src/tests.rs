@@ -94,6 +94,8 @@ construct_runtime!(
 #[derive_impl(frame_system::config_preludes::TestDefaultConfig)]
 impl frame_system::Config for Test {
     type Block = Block;
+    // Charge reads and writes even on an upgrade with no occupancy rows.
+    type DbWeight = frame_support::weights::constants::RocksDbWeight;
     type AccountId = u64;
     type AccountData = pallet_balances::AccountData<u128>;
 }
@@ -924,7 +926,7 @@ fn complete_task_cannot_consume_a_sibling_tasks_reserve_after_ledger_drift() {
             16,
             1_000,
             9_900,
-            1,
+            2, // The two concurrent tasks each retain one slot.
         ));
         assert_ok!(TaskRegistry::create_task(
             RuntimeOrigin::signed(CREATOR),
@@ -978,6 +980,7 @@ fn complete_task_cannot_consume_a_sibling_tasks_reserve_after_ledger_drift() {
             BUDGET * 2
         );
         assert_eq!(TaskRegistry::active_task_count(), 2);
+        assert_eq!(TaskRegistry::worker_assigned_shards(1), 2);
         assert_eq!(
             pallet_balances::Pallet::<Test>::free_balance(CREATOR),
             free_before
@@ -3533,9 +3536,10 @@ fn verifier_fingerprint_index_is_built_once_on_upgrade() {
         assert_eq!(rebuilt, built);
         assert_index_matches_scan(&INDEX_KEYS);
 
-        // A second upgrade leaves a built index alone.
+        // A second upgrade only probes the markers. No index work is charged.
         crate::VerifiersByFingerprint::<Test>::remove(INDEX_KEYS[0]);
-        TaskRegistry::on_runtime_upgrade();
+        let repeated = TaskRegistry::on_runtime_upgrade();
+        assert!(weight.ref_time() > repeated.ref_time());
         assert!(crate::VerifiersByFingerprint::<Test>::get(INDEX_KEYS[0]).is_none());
     });
 }

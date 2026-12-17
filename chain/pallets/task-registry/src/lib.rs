@@ -2096,7 +2096,7 @@ pub mod pallet {
 
         fn migrate_indices() -> Weight {
             let version = StorageVersion::get::<Pallet<T>>();
-            let read = T::DbWeight::get().reads(1);
+            let read = crate::weights::migration_probe::<T>();
             if version < ACTIVE_COUNT_VERSION {
                 read.saturating_add(Self::migrate_active_task_count_batch())
             } else if version == ACTIVE_COUNT_VERSION {

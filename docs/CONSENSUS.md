@@ -20,6 +20,7 @@ training step. This document specifies both tracks and their interaction.
 | Minimum assigned workers per shard | `5` |
 | MAD minimum actual openings | `5` |
 | Active workers / tasks per assignment call | `320` / `8` |
+| Worker capacity scope / counter | `all_retained_task_assignments` / `TaskRegistry.WorkerAssignedShards` |
 | Assignments / commitments per task epoch | `80` / `80` |
 | Archived epochs / audit entries per task | `3` / `320` |
 | Audit commit phase (blocks) | `100` |

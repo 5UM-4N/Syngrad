@@ -25,7 +25,9 @@ from scripts.rehearse_upgrade import (
     development_spec,
     finalized,
     key,
+    keys_under,
     node,
+    occupancy_state,
     require,
     storage,
 )
@@ -817,7 +819,7 @@ def enroll(binary, root, count, *, pool_only=False):
                 )
                 (root / "enroll.json").write_text(
                     json.dumps(
-                        dict(head=head, transactions=wave.rows, blocks=wave.blocks)
+                        {"head": head, "transactions": wave.rows, "blocks": wave.blocks}
                     )
                 )
                 return
@@ -863,7 +865,9 @@ def enroll(binary, root, count, *, pool_only=False):
                 "enrolled", workers=count, head=head, block=chain.get_block_number(head)
             )
             (root / "enroll.json").write_text(
-                json.dumps(dict(head=head, transactions=wave.rows, blocks=wave.blocks))
+                json.dumps(
+                    {"head": head, "transactions": wave.rows, "blocks": wave.blocks}
+                )
             )
         finally:
             base._substrate.close()
@@ -1278,12 +1282,22 @@ def placement_snapshot(chain, head, registry, tasks, live):
         all(type(n) is int and n == used[who] for who, n in counters.items()),
         "retained rows do not match per-account occupancy",
     )
-    return dict(
-        head=head,
-        block=chain.get_block_number(head),
-        placements=assignments,
-        occupancy=counters,
+    require(
+        occupancy_state(chain, head)["ready"]
+        and len(
+            keys_under(
+                chain, head, "TaskRegistry", "WorkerAssignedShards", len(registry) + 1
+            )
+        )
+        == len(used),
+        "unexpected occupancy key count or incomplete migration",
     )
+    return {
+        "head": head,
+        "block": chain.get_block_number(head),
+        "placements": assignments,
+        "occupancy": counters,
+    }
 
 
 def scheduling(binary, root):
@@ -1347,6 +1361,7 @@ def scheduling(binary, root):
 
             require(pending(head) == tasks, "unexpected pre-crank queue")
             progress = []
+            queues = []
             snapshots = {}
             queue = tasks[:]
 
@@ -1366,6 +1381,7 @@ def scheduling(binary, root):
                 queue = queue[8:] + queue[4 if n == 0 else 0 : 8]
                 require(pending(head) == queue, "wrong eight-task continuation")
                 progress.append(len(queue))
+                queues.append(queue)
                 if n == 0:
                     snapshots["full"] = placement_snapshot(
                         chain, head, registry, tasks, range(4)
@@ -1390,7 +1406,11 @@ def scheduling(binary, root):
                 "unexpected completion cooldown",
             )
             head = crank()
-            require(len(pending(head)) == 60, "draining slots were reused")
+            during_drain = pending(head)
+            require(
+                during_drain == queue[8:] + queue[:8],
+                "draining slots were reused or queue rotation stalled",
+            )
             snapshots["draining"] = placement_snapshot(
                 chain, head, registry, tasks, range(4)
             )
@@ -1440,6 +1460,9 @@ def scheduling(binary, root):
                 ),
                 max_tasks_per_assignee=max(snapshots["full"]["occupancy"].values()),
                 pending_after_each_call=progress,
+                queues=queues,
+                pending_during_drain=during_drain,
+                pending_after_release=queue,
                 completion=request,
                 successor=successor,
                 pending_after_resume=pending(head),
