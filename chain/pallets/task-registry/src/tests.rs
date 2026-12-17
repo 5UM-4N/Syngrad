@@ -1973,11 +1973,16 @@ fn active_task_count_migration_is_batched_across_blocks() {
             StorageVersion::get::<TaskRegistry>(),
             StorageVersion::new(2)
         );
-        // The mock uses zero database weights. Only the version read remains.
-        assert_eq!(
-            <TaskRegistry as Hooks<u64>>::on_initialize(4),
-            Weight::zero()
-        );
+        // The idle hook pays one RocksDB read (25 µs), one µs for
+        // the marker check and its proof. There is no further backfill.
+        for block in 4..=5 {
+            assert_eq!(
+                <TaskRegistry as Hooks<u64>>::on_initialize(block),
+                Weight::from_parts(26_000_000, 4_096)
+            );
+            assert_eq!(TaskRegistry::active_task_count(), 5);
+            assert!(!crate::AssignmentMigrateCursor::<Test>::exists());
+        }
     });
 }
 
