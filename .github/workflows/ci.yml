@@ -106,7 +106,8 @@ jobs:
           sha256sum target/release/wbuild/flchain-runtime/flchain_runtime.compact.compressed.wasm >> "$OUT_DIR/environment.txt"
           git diff --exit-code
           for name in auto_assign_epoch_tasks submit_commitment_storage submit_commitment_batch \
-              submit_first_leaf_of_next_epoch audit_queue_resolve_committee close_audit_vote_settled \
+              submit_first_leaf_of_next_epoch submit_full_roster_tail submit_full_roster_rotation \
+              audit_queue_resolve_committee close_audit_vote_settled \
               finalize_settled_audit_pass finalize_settled_audit_fail; do
             grep -q "fn $name(" "$OUT_DIR"/*_weights.rs
           done

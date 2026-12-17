@@ -264,6 +264,76 @@ fn setup_batch_chain<T: Config>() -> Vec<T::AccountId> {
     workers
 }
 
+/// Keep the original batch and one-leaf rotation controls. Here the
+/// assignment scan has all 80 entries, in shard order, and the signers
+/// occupy the last b positions. Only the measured workers need funded
+/// signing keys. Earlier rows model existing state outside the timed call.
+fn full_roster_leaves<T: Config>(
+    b: u32,
+    rotate: bool,
+) -> BoundedVec<SignedLeafOf<T>, T::MaxBatchLeaves> {
+    let workers = setup_batch_chain::<T>();
+    let width = T::MaxVerifiedCommitmentsPerTask::get();
+    assert_eq!(width, 16 * 5);
+    assert!(b > 0 && b <= workers.len() as u32 && b <= width);
+    let first = width - b;
+    let epoch = if rotate { EPOCH + 1 } else { EPOCH };
+    flchain_task_registry::Tasks::<T>::mutate(TASK, |task| {
+        let task = task.as_mut().expect("bench task");
+        task.epoch = epoch;
+        task.model.num_shards = 16;
+        task.crt_primes = sp_std::vec![
+            59u64, 61, 67, 71, 73, 79, 83, 89, 97, 101, 103, 107, 109, 113, 127, 131,
+        ]
+        .try_into()
+        .expect("16 shards");
+    });
+    let genesis = frame_system::Pallet::<T>::block_hash(BlockNumberFor::<T>::from(0u32));
+    let mut roster = Vec::new();
+    let mut existing = Vec::new();
+    let mut leaves = Vec::new();
+    for i in 0..width {
+        let who = if i < first {
+            account("prior", i, 0)
+        } else {
+            workers[(i - first) as usize].clone()
+        };
+        let shard_index = (i / 5) as u16;
+        roster.push(flchain_task_registry::ShardAssignmentData {
+            task_id: TASK,
+            worker_id: who.clone(),
+            shard_index,
+            priority: i,
+        });
+        if rotate || i < first {
+            let mut prior = batch_leaf_commitment::<T>(who.clone());
+            prior.shard_index = shard_index;
+            prior.submitted_at = 1;
+            existing.push(prior);
+        }
+        if i >= first {
+            let mut commitment = batch_leaf_commitment::<T>(who.clone());
+            commitment.shard_index = shard_index;
+            commitment.epoch = epoch;
+            let message = crate::batch_leaf_message(
+                T::BatchProtocolVersion::get(),
+                genesis.as_ref(),
+                &commitment,
+            );
+            leaves.push(SignedLeafData {
+                commitment,
+                signature: <T as Config>::BenchmarkHelper::sign(&who, &message),
+            });
+        }
+    }
+    flchain_task_registry::TaskAssignments::<T>::insert(
+        TASK,
+        BoundedVec::try_from(roster).expect("full assignment"),
+    );
+    VerifiedCommitments::<T>::insert(TASK, BoundedVec::try_from(existing).expect("page"));
+    BoundedVec::try_from(leaves).expect("batch bound")
+}
+
 /// `v` bonded verifiers that declare the default policy's fingerprint.
 fn bond_bench_verifiers<T: Config>(v: u32) {
     AuditPolicies::<T>::insert(
@@ -686,6 +756,71 @@ mod benchmarks {
             T::MaxVerifiedCommitmentsPerTask::get() as usize
         );
         assert_eq!(VerifiedCommitments::<T>::get(TASK).len(), 1);
+    }
+
+    /// Fill the final b positions of the active page in one signed call.
+    #[benchmark]
+    fn submit_full_roster_tail(b: Linear<1, { T::MaxBatchLeaves::get() }>) {
+        let leaves = full_roster_leaves::<T>(b, false);
+        let leader = leaves[b as usize - 1].commitment.worker.clone();
+        #[block]
+        {
+            Pallet::<T>::submit_commitment_batch(
+                RawOrigin::Signed(leader).into(),
+                TASK,
+                EPOCH,
+                leaves,
+            )
+            .expect("last batch");
+        }
+        let page = VerifiedCommitments::<T>::get(TASK);
+        assert_eq!(page.len(), 80);
+        assert_eq!(VerifiedV2CommitmentShards::<T>::get(TASK, EPOCH).len(), 16);
+        assert!(!ArchivedCommitmentPages::<T>::contains_key(TASK, EPOCH));
+        for entry in page.iter().skip(80 - b as usize) {
+            assert_eq!(entry.epoch, EPOCH);
+            assert!(SubmittedCommitments::<T>::get((
+                &entry.worker,
+                TASK,
+                EPOCH,
+                entry.shard_index
+            )));
+        }
+    }
+
+    /// Rotate a full 80-entry page and admit b leaves in the same call.
+    #[benchmark]
+    fn submit_full_roster_rotation(b: Linear<1, { T::MaxBatchLeaves::get() }>) {
+        let leaves = full_roster_leaves::<T>(b, true);
+        let leader = leaves[b as usize - 1].commitment.worker.clone();
+        #[block]
+        {
+            Pallet::<T>::submit_commitment_batch(
+                RawOrigin::Signed(leader).into(),
+                TASK,
+                EPOCH + 1,
+                leaves,
+            )
+            .expect("first batch");
+        }
+        let old = ArchivedCommitmentPages::<T>::get(TASK, EPOCH).expect("archived page");
+        assert_eq!(old.len(), 80);
+        assert!(old.iter().all(|entry| entry.epoch == EPOCH));
+        assert!(ArchivedCommitmentEpochs::<T>::get(TASK).contains(&EPOCH));
+        let current = VerifiedCommitments::<T>::get(TASK);
+        assert_eq!(current.len(), b as usize);
+        let shards = VerifiedV2CommitmentShards::<T>::get(TASK, EPOCH + 1);
+        assert_eq!(shards.len(), b.div_ceil(5) as usize);
+        assert_eq!(shards.last(), Some(&15));
+        for entry in current.iter() {
+            assert_eq!(entry.epoch, EPOCH + 1);
+            assert!(SubmittedCommitments::<T>::get((
+                &entry.worker,
+                TASK,
+                EPOCH + 1,
+                entry.shard_index
+            )));
+        }
     }
 
     /// Pin the entropy of a height that has queued selections.
