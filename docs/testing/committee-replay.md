@@ -117,6 +117,22 @@ to the receipt checks. Virtual-clock tests cover delays of 31, 84 and 97
 seconds, stalled or regressing finality, authority changes, missing reads
 and a permanently missing seed. These tests do not measure WAN traffic.
 
+Also check the aggregator's chain reader. The gRPC admission threads and
+the receipt refresh thread share a mutable Substrate interface. A local
+five-worker run at `f6306f6` logged four uninitialized metadata errors.
+A read of block 145 eventually returned a discarded-state error. The
+last audit resolved at block 970. The round timed out at block 1,018
+without a checkpoint. The delay harness never saw a released verdict.
+Keep this outcome separate from a worker verdict and a seed-delay test.
+
+The aggregator now serializes complete reader calls, including metadata
+initialization, query decoding and reconnects. The guard ends before the
+caller updates receipt state. It cannot make an unavailable endpoint
+healthy. Test both an authority read during concurrent worker admission
+and a failing read followed by a successful one. A missing result still
+invalidates receipt authority. Record the aggregator source digest
+separately from the replay fingerprint.
+
 The operator checks a finalized snapshot before sending an Aggregation
 crank. A live phase waits until its deadline. A pending replay also wakes
 the crank for rejected requests, any final failure or final passes for

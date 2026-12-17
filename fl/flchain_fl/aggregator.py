@@ -9412,6 +9412,33 @@ class ReceiptContextRefresher:
             self._stop.wait(self._interval)
 
 
+class _SerializedChainReader:
+    """Share one Substrate connection between gRPC and the receipt refresher.
+
+    Runtime metadata, the active block and the WebSocket reply queue are
+    mutable across the entire read. Locking individual sends or connection
+    swaps still lets another query see a partially initialized runtime.
+    Release the lock before returning data to the service or raising.
+    """
+
+    def __init__(self, reader: Any) -> None:
+        self._reader = reader
+        self._lock = Lock()
+
+    def __getattr__(self, name: str):
+        if not name.startswith(("get_", "is_")):
+            raise AttributeError(name)
+        method = getattr(self._reader, name)
+        if not callable(method):
+            raise AttributeError(name)
+
+        def read(*args, **kwargs):
+            with self._lock:
+                return method(*args, **kwargs)
+
+        return read
+
+
 def _build_aggregator_chain_reader():
     """Create the shared finalized-chain reader for production admission."""
 
@@ -9426,9 +9453,11 @@ def _build_aggregator_chain_reader():
     try:
         from .chain_client import SubstrateRPCClient
 
-        return SubstrateRPCClient(
-            rpc_url,
-            signer_uri=os.getenv("CHAIN_SIGNER_URI", "").strip() or None,
+        return _SerializedChainReader(
+            SubstrateRPCClient(
+                rpc_url,
+                signer_uri=os.getenv("CHAIN_SIGNER_URI", "").strip() or None,
+            )
         )
     except Exception as exc:  # noqa: BLE001
         if production:
