@@ -798,31 +798,63 @@ fi
 
 # Keep release diagnostics independent of signature verification so the
 # evidence survives a receipt-count failure. Never print worker log bodies.
+WAIT_STATUS=0
 if [[ "${SMOKE_STRICT_DATA:-}" == replay ]]; then
-  "$PYTHON_BIN" - "$LOG_DIR" "$WORKERS" <<'PY'
+  "$PYTHON_BIN" - "$LOG_DIR" "$WORKERS" <<'PY' || WAIT_STATUS=$?
 import json
 from pathlib import Path
 import sys
 
-for index in range(1, int(sys.argv[2]) + 1):
-    path = Path(sys.argv[1]) / f"worker-smoke-{index}.log"
-    counts = {"holds": 0, "handoffs": 0, "timeouts": 0}
-    for line in path.read_text(encoding="utf-8").splitlines():
+def events(name):
+    for line in (Path(sys.argv[1]) / name).read_text(encoding="utf-8").splitlines():
         if not line.startswith("{"):
             continue
         try:
             event = json.loads(line)
         except ValueError:
             continue
-        if event.get("epoch") != 2:
-            continue
-        if event.get("event") == "worker_waiting_for_replay":
+        if event.get("epoch") == 2:
+            yield event
+
+
+def identity(event):
+    return tuple(event[k] for k in ("task_id", "shard_index", "round_id", "attempt"))
+
+
+# The daemons in this fixture share one host and monotonic clock. The
+# refresher can notice release first. A signed delta can be negative.
+seen = {
+    identity(e): e["monotonic_ms"] for e in events("aggregator.log")
+    if e.get("event") == "aggregator_replay_release_seen"
+}
+failed = []
+for index in range(1, int(sys.argv[2]) + 1):
+    counts = {"holds": 0, "handoffs": 0, "progress": 0, "timeouts": 0, "received": 0}
+    first = None
+    timing = {}
+    for event in events(f"worker-smoke-{index}.log"):
+        kind = event.get("event")
+        if kind == "worker_waiting_for_replay":
             counts["holds"] += 1
-        elif event.get("event") == "worker_waiting_for_released_seed":
+        elif kind == "worker_waiting_for_released_seed":
             counts["handoffs"] += 1
+            first = event
+        elif kind == "worker_awaiting_seed_progress":
+            counts["progress"] += 1
+        elif kind == "worker_replay_seed_received":
+            counts["received"] += 1
+            key = identity(event)
+            if first and identity(first) == key:
+                timing["handoff_ms"] = event["monotonic_ms"] - first["monotonic_ms"]
+            if key in seen:
+                timing["after_refresh_ms"] = event["monotonic_ms"] - seen[key]
         elif event.get("error_type") == "SeedNotReadyTimeout":
             counts["timeouts"] += 1
-    print(json.dumps({"event": "replay_seed_wait", "worker": index, **counts}))
+    print(json.dumps({"event": "replay_seed_wait", "worker": index, **counts, **timing}))
+    if counts["timeouts"] or counts["holds"] != 1 or counts["received"] != 1:
+        failed.append(index)
+if failed:
+    raise SystemExit(f"expected one uninterrupted replay wait per worker, failed {failed}")
 PY
 fi
 
@@ -980,5 +1012,8 @@ PY
 if [[ "$RECEIPT_STATUS" != 0 ]]; then
   dump_recent_logs
   exit "$RECEIPT_STATUS"
+fi
+if [[ "$WAIT_STATUS" != 0 ]]; then
+  exit "$WAIT_STATUS"
 fi
 echo "three-daemon smoke PASSED (logs in $LOG_DIR; 'bash scripts/three_daemon_smoke.sh down' to stop)"
