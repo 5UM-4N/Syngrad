@@ -1919,12 +1919,27 @@ class AggregatorWorkerService(worker_pb2_grpc.WorkerServiceServicer if worker_pb
                 bool(known),
                 {_account_key(account) for account in accounts} if known else set(),
             )
-            if known:
-                self._replay_pending.pop(key, None)
+            released = self._replay_pending.pop(key, None) if known else None
             if known and not scored:
                 self._round_exclusion_unscored.add(key)
             else:
                 self._round_exclusion_unscored.discard(key)
+        if released is not None:
+            # Same-host diagnostic only. Never perform I/O under the lock.
+            print(
+                json.dumps(
+                    {
+                        "event": "aggregator_replay_release_seen",
+                        "task_id": key[0],
+                        "shard_index": key[1],
+                        "round_id": released[0],
+                        "attempt": released[1],
+                        "epoch": released[2],
+                        "monotonic_ms": int(time.monotonic() * 1000),
+                    }
+                ),
+                flush=True,
+            )
 
     def _excluded_worker_ids_locked(
         self, task_id: int, epoch: int, workers: dict[str, RegisteredWorker]
