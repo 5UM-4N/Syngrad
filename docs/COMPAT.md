@@ -145,10 +145,12 @@ without a signed leaf cannot authorize an automatic owner resend.
   Protocol-3 test mailboxes must explicitly omit the V5 context reader.
 * The worker can continue polling the current upload during a finalized
   replay hold. A confirmed hold on the same attempt renews its ordinary
-  watchdog, bounded by one 5,400-second seed wait. An observed release
-  on this attempt allows up to 30 seconds of seed polling inside that
-  limit, once and without another watchdog renewal. The wire format and
-  completion requirements stay unchanged. Recompute the worker fingerprint.
+  watchdog, bounded by one 5,400-second seed wait. After release, the same
+  attempt can poll in windows of at most 30 seconds without rearming the
+  watchdog. Another window needs finalized progress below the original
+  phase deadline. The worker rechecks the release at seed receipt. The
+  wire format and completion requirements stay unchanged. Recompute
+  the runtime profile fingerprint before replay.
 
 ### Upgrade procedure
 
