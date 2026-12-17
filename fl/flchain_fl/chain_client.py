@@ -4902,6 +4902,19 @@ class SubstrateRPCClient:
         block = self._substrate.get_block_number(head)
         return int(block or 0)
 
+    def get_block_number_at(self, block_hash: str) -> int:
+        """Resolve an exact header without falling back to the best chain."""
+        if not isinstance(block_hash, str):
+            raise ValueError("expected a block hash")
+        head = "0x" + _strict_hash32_bytes(block_hash, field="block hash").hex()
+        number = self._retry_rpc(
+            "get pinned block number",
+            lambda: self._substrate.get_block_number(head),
+        )
+        if type(number) is not int or not 0 <= number < 2**64:
+            raise ConnectionError("invalid pinned block number")
+        return number
+
     def get_finalized_block_number(self) -> int:
         """Latest GRANDPA-finalized block number (soak-test collector)."""
         response = self._retry_rpc(

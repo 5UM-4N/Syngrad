@@ -332,7 +332,7 @@ class _ReplayChain(_VerdictChain):
 
 
 def test_finalized_replay_uses_a_bounded_wait_and_requires_positive_release(
-    monkeypatch, tmp_path
+    monkeypatch, tmp_path, capsys
 ):
     from flchain_fl.aggregator import ReceiptContextRefresher
 
@@ -351,6 +351,16 @@ def test_finalized_replay_uses_a_bounded_wait_and_requires_positive_release(
     chain.phase = "OpeningsVerified"
     refresher.refresh_once()
     assert not service._replay_pending
+    refresher.refresh_once()
+    [seen] = [
+        json.loads(line) for line in capsys.readouterr().out.splitlines()
+        if "aggregator_replay_release_seen" in line
+    ]
+    assert seen.pop("monotonic_ms") >= 0
+    assert seen == {
+        "event": "aggregator_replay_release_seen", "task_id": 7, "shard_index": 0,
+        "epoch": 1, "round_id": 3, "attempt": 1,
+    }
     assert (7, 0) in service._round_exclusion_unscored
     with pytest.raises(_Folded):
         service._maybe_fix_round_seed_locked(key)
