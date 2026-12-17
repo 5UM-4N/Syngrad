@@ -44,6 +44,9 @@ Version tags use the `vX.Y.Z` format.
   same phase to keep polling without rearming the watchdog. Revalidate
   the original live attempt before using the seed. Check uninterrupted
   delivery and one signed receipt per chunk in the rehearsal.
+  Serialize the aggregator's admission and receipt reads on its shared
+  Substrate client so concurrent requests cannot race runtime initialization
+  or consume each other's WebSocket responses.
   See [committee replay](docs/testing/committee-replay.md).
 
 ### Runtime spec 57 / FL 14: worker-signed commitment batches (ADR 0094)
