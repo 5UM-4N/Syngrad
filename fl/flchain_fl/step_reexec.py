@@ -195,7 +195,9 @@ class TorchStepReexecutor:
 
         clip_norm = float(hyper_params.get("clip_norm", 0.0) or 0.0)
         if clip_norm > 0:
-            torch.nn.utils.clip_grad_norm_(model.parameters(), clip_norm)
+            torch.nn.utils.clip_grad_norm_(
+                model.parameters(), clip_norm, error_if_nonfinite=True
+            )
         optimizer.step()
 
         from .trainer import LocalTrainer
@@ -725,9 +727,13 @@ def _tie_flipper(
             gate_mask = torch.zeros_like(windows)
             # Only the pooled output travels downstream, and it becomes the
             # window maximum plus this margin: a float-noise-sized change.
-            margin = TIE_TOLERANCE * h.abs().max() / 64
+            # Floor at the dtype's ULP (finfo.eps) and torch.nextafter so
+            # fp16/bf16 additions never round the bump back to the tied top.
+            finfo = torch.finfo(h.dtype)
+            margin = max(TIE_TOLERANCE / 64.0, float(finfo.eps)) * h.abs().max()
             if not margin > 0:
-                margin = torch.finfo(h.dtype).tiny
+                margin = torch.tensor(finfo.tiny, dtype=h.dtype, device=h.device)
+            inf = torch.tensor(float("inf"), dtype=h.dtype, device=h.device)
             for window, code in flips:
                 if code == GATE_KEEP:
                     continue
@@ -736,9 +742,13 @@ def _tie_flipper(
                     gates.append((window, position))
                 else:
                     position = code
+                current = windows[window, position]
                 top = windows[window].max()
-                lift = top - windows[window, position]
-                bump[window, position] = lift + margin
+                target = torch.maximum(top + margin, torch.nextafter(top, inf))
+                delta = target - current
+                if not (current + delta > top):
+                    delta = torch.nextafter(delta, inf)
+                bump[window, position] = delta
             for window, position in gates:
                 gate_mask[window, position] = 1.0
         out = h + _unwindow(pool, bump, h)

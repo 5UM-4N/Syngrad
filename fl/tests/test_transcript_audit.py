@@ -2062,3 +2062,93 @@ def test_continuous_window_result_controls_final_audit_verdict(tmp_path, monkeyp
     else:
         assert result.verdict is AuditVerdict.FAIL
         assert any(f.kind == audit_module.FINDING_ROLLOUT_MISMATCH for f in result.findings)
+
+
+def test_policy_dict_with_explicit_none_epsilon_fails_closed(tmp_path):
+    fixture = _make_round(tmp_path)
+    result = _audit(
+        fixture,
+        epsilon=lambda **_kw: {
+            "policy_id": 7,
+            "epsilon": None,
+            "min_reexecuted_steps": 1,
+        },
+    )
+    assert result.verdict is AuditVerdict.INCONCLUSIVE
+    assert any(f.kind == FINDING_NOT_REEXECUTABLE for f in result.findings)
+
+
+def test_duplicate_step_indices_in_reveal_are_rejected(tmp_path):
+    import copy
+
+    fixture = _make_round(tmp_path)
+    reveal = copy.deepcopy(fixture["reveal"])
+    reveal["steps"].append(copy.deepcopy(reveal["steps"][0]))
+    result = _audit(fixture, reveal=reveal)
+    assert result.verdict is AuditVerdict.FAIL
+    assert any(f.kind == FINDING_MALFORMED for f in result.findings)
+
+
+def test_nonfinite_global_state_abstains_without_crashing(tmp_path):
+    fixture = _make_round(tmp_path)
+    result = _audit(
+        fixture,
+        epsilon=1e-2,
+        global_model=lambda **_kw: [float("nan")] * 16,
+    )
+    assert result.verdict is AuditVerdict.INCONCLUSIVE
+    assert any(f.kind == FINDING_GLOBAL_MODEL_UNAVAILABLE for f in result.findings)
+
+
+def test_execution_profile_mismatch_enforces_dp_sigma():
+    from flchain_fl.transcript_audit import _execution_profile_mismatch
+
+    actual = {"dp_sigma": 0.5, "batch_size": 4, "learning_rate": 0.1}
+    assert _execution_profile_mismatch(actual, {"dp_sigma": 0.5}) is None
+    assert _execution_profile_mismatch(actual, {"dp_sigma": 1.0}) is not None
+    assert _execution_profile_mismatch({"dp_sigma": True}, {"dp_sigma": 1.0}) is not None
+
+
+@pytest.mark.parametrize("dtype_name", ["float16", "bfloat16"])
+def test_tie_flipper_margin_strictly_flips_in_low_precision(dtype_name):
+    torch = pytest.importorskip("torch")
+    from flchain_fl.step_reexec import _tie_flipper
+
+    dtype = getattr(torch, dtype_name)
+    pool = torch.nn.MaxPool2d(2)
+    h = torch.tensor([[[[1.0, 1.0], [0.5, 0.5]]]], dtype=dtype)
+    hook = _tie_flipper(pool, [(0, 1)])
+    (flipped,) = hook(pool, (h,))
+    assert flipped.dtype == dtype
+    # Position 1 (0, 1) must strictly exceed position 0 (0, 0) in fp16/bf16!
+    assert flipped[0, 0, 0, 1] > flipped[0, 0, 0, 0]
+
+
+def test_step_reexec_clip_grad_norm_raises_on_nonfinite_grad():
+    torch = pytest.importorskip("torch")
+    from flchain_fl.step_reexec import TorchStepReexecutor
+
+    class _DictLinear(torch.nn.Module):
+        def __init__(self):
+            super().__init__()
+            self.linear = torch.nn.Linear(2, 1)
+
+        def forward(self, input, **kwargs):
+            return self.linear(input)
+
+    model = _DictLinear()
+    optimizer = torch.optim.SGD(model.parameters(), lr=0.1)
+
+    def exploding_loss(output, _batch):
+        return output.sum() * float("inf")
+
+    with pytest.raises(RuntimeError):
+        TorchStepReexecutor._execute(
+            model,
+            optimizer,
+            exploding_loss,
+            state_before=[0.1, 0.2, 0.3],
+            optimizer_before=[],
+            batch=[{"input": torch.tensor([1.0, 1.0]), "target": torch.tensor([1.0])}],
+            hyper_params={"clip_norm": 1.0, "pott_version": 4},
+        )
