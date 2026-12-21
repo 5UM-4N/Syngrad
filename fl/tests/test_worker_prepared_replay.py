@@ -778,3 +778,34 @@ pathlib.Path(done).write_bytes(b'done')
     stdout, stderr = child.communicate(timeout=5)
     assert child.returncode == 0, (stdout, stderr)
     assert done.read_bytes() == b"done"
+
+
+def test_dangling_symlink_at_payload_path_fails_closed_in_load_replay(tmp_path):
+    store = PreparedPayloadStore(str(tmp_path / "prepared"))
+    target_name = store._key(WORKER_ID, TASK_ID, EPOCH, SHARD)
+    dangling = tmp_path / "prepared" / target_name
+    dangling.symlink_to(tmp_path / "nonexistent-target")
+    with pytest.raises(PreparedPayloadRecoveryError):
+        store.load_replay(
+            worker_id=WORKER_ID,
+            task_id=TASK_ID,
+            epoch=EPOCH,
+            shard_index=SHARD,
+        )
+
+
+def test_prepared_payload_rejects_bool_in_int_fields_and_oversized_binary(
+    tmp_path, monkeypatch
+):
+    store = PreparedPayloadStore(str(tmp_path / "prepared"))
+    with pytest.raises(ValueError, match="task_id"):
+        store.load_replay(
+            worker_id=WORKER_ID,
+            task_id=True,  # type: ignore[arg-type]
+            epoch=EPOCH,
+            shard_index=SHARD,
+        )
+    path = _save_store_payload(store, task_id=TASK_ID, epoch=EPOCH)
+    monkeypatch.setattr(prepared_payload_module, "_MAX_JSON_READ_BYTES", 8)
+    with pytest.raises(PreparedPayloadRecoveryError, match="maximum size"):
+        store.load_path(path)
