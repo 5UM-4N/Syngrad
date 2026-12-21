@@ -1,8 +1,69 @@
 # FLChain Interface & Compatibility Inventory
 
+## Current candidate: runtime 55 / FL protocol 14
+
+Comprehensive audit remediation candidate. Bumps runtime `spec_version`
+`54 -> 55` and `FL_PROTOCOL_VERSION` `13 -> 14` (hard invariant #9: receipt
+protocol version semantics and runtime fee/time parameters changed). No pallet
+call index, error/event discriminant, or SCALE storage layout changes
+(`transaction_version` stays `2`; no on-chain storage migration is required,
+though live rounds/openings must be drained before upgrading or the test chain
+explicitly reset).
+
+- **SelectiveOmissionV3 version deadlock & framing remediation (ADR rationale)**:
+  - *Invariant*: Any worker with a leader-signed full-payload completion receipt
+    and exact current-attempt on-chain opening that is omitted from frozen
+    `RoundParticipants` must be able to prove selective omission on chain, while
+    an omitted/dropped worker must never be able to frame an honest leader by
+    submitting a late opening during an anomaly audit.
+  - *Threat model*: At `FL_PROTOCOL_VERSION = 13`, `pallet-aggregation` checked
+    both `protocol_version == T::FlProtocolVersion::get()` and
+    `matches!(protocol_version, 6..=8)`, permanently deadlocking
+    `SelectiveOmissionV3` (20% aggregator omission slash). Separately,
+    `do_submit_openings` previously allowed late openings while
+    `RoundAuditPending` was set.
+  - *Chosen design*: Remove the stale `6..=8` cap in `SelectiveOmissionV3` so
+    all `protocol_version >= 6` runtimes inherit protocol-6+ completion-receipt
+    semantics while still enforcing exact equality with
+    `T::FlProtocolVersion::get()` (rejecting stale/future versions). Reject new
+    openings with `PhaseMismatch` while `RoundAuditPending` is true. Bump
+    Python `COMPLETION_RECEIPT_PROTOCOL_VERSION` to `14` (with
+    `COMPLETION_RECEIPT_PROTOCOL_VERSIONS = 6..=14` so historical receipts
+    remain prunable after finalized settlement) and verify cross-language v14
+    golden vectors in Rust and Python. Separate subprotocol envelopes (payload
+    v5, threshold-unmask v8, audit-reveal v5/8) remain at their respective
+    subprotocol versions.
+  - *Rejected alternatives*: Extending the hardcoded match arm to `6..=14`
+    (would re-deadlock on the next FL protocol bump) or dropping the
+    `protocol_version == T::FlProtocolVersion::get()` check (would permit
+    cross-version receipt replay).
+- **Scaled `WeightToFee`**: Replaces raw `IdentityFee<Balance>` (which charged
+  `1 planck / ref_time` picosecond, making a ~20 ms `submit_commitment` cost
+  ~2×10¹⁰ plancks vs. `BaseRewardPerCommitment = 100` plancks) with
+  `ScaledWeightToFee` (`ceil(ref_time / WEIGHT_REF_TIME_PER_MILLIS)`, i.e. 1
+  planck per millisecond, 0 for zero weight, minimum 1 planck for any non-zero
+  weight, ~20 plancks for a 20 ms `submit_commitment`).
+- **3-second Aura slot alignment (`ComputeEconomics::BlocksPerYear`)**: Updates
+  `BlocksPerYear` from `5_256_000` (6 s slots) to `10_512_000` (`365 * 86_400 / 3`
+  at the live 3 000 ms Aura slot duration) so annual budgets and vesting cliffs
+  match wall-clock block cadence.
+- **Anomaly audit timeout horizon (`AnomalyAuditTimeoutBlocks`)**: Raises
+  `AnomalyAuditTimeoutBlocks` from `1600` to `2000` blocks so in-flight
+  retryable challenge audits (worst-case 1805 blocks: 5 entropy + 200 base vote
+  + 600 challenge window + 2 × 500 retryable challenge rounds) cannot be
+  aborted prematurely by `crank_round`.
+- **Cross-stack parity & client floor**: Python `SubstrateRPCClient` accepts
+  `spec_version` `55` only (`MIN_SUPPORTED_SPEC_VERSION = MAX_SUPPORTED_SPEC_VERSION = 55`).
+  `protocol/current-capabilities.json` removes the self-scanned `"FLCHAIN-LOCAL-"`
+  artifact and records `FLCHAIN_COMPUTE_PG_LOCK_V1`. `formal/lean/FlchainFormal/Params.lean`
+  and `fl/tests/test_spec54_math.py` mirror the spec 55 constants. Upgrade node
+  and all FL/compute daemons together and regenerate runtime fingerprints and
+  B4 calibration evidence for the built commit/image. No production deployment,
+  live migration, or hardware-fleet certification is claimed.
+
 ## Spec 54 replay and declaration revalidation
 
-[ADR 0089](adr/0089-spec54-revalidation.md) retains runtime 54, FL protocol
+[ADR 0089](adr/0089-spec54-revalidation.md) retained runtime 54, FL protocol
 13, all existing SCALE bytes, storage, domains and replay tolerances.
 The Python RPC client now supplies the one-field metadata wrapper for the
 worker and verifier fingerprint vectors. The CUDA routing probe now
