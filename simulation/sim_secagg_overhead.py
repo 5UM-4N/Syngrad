@@ -13,16 +13,20 @@ Two variants:
 
   * ``malicious`` — full Bonawitz et al. (CCS'17) with double-masking (pairwise
     mask + self-mask), Shamir shares of *both* secret seeds, per-share signatures,
-    and a signed consistency-check round.
-  * ``semi_honest`` — FLChain's variant. Because the VSS layer pre-validates that
-    every worker input is a well-formed bounded integer, aggregation only needs
-    semi-honest security: a single pairwise mask, Shamir shares of the *one*
-    X25519 key for dropout recovery, and no malicious-input consistency round.
+    a separate Ed25519 signing identity, and a signed consistency-check round.
+  * ``semi_honest`` — FLChain's current v6 threshold-unmasking variant. Scalar
+    VSS was retired in protocol 9 (ADR 0055); input binding and sampled PoTT
+    audits live outside the masking layer. Like the double-masked design, each
+    worker uses both a pairwise DH mask key (``PAIRWISE_MASK_KEY``) and a
+    self-mask seed (``SELF_MASK_SEED``) and secret-shares *both* secrets via
+    Shamir threshold sharing so surviving peers can cancel dropped pairwise
+    masks or reconstruct surviving self-masks, while omitting the separate
+    malicious-consistency check round.
 
 The masked-vector payload itself (``d * int_bytes``) is identical for both
 variants, so the honest comparison reports the *control-plane* overhead (all
-bytes except that unavoidable payload), where the simplification actually saves
-communication. The total-bytes columns are reported too, for context.
+bytes except that unavoidable payload), where the protocol choices actually
+differ. The total-bytes columns are reported too, for context.
 
 Usage:
     python simulation/sim_secagg_overhead.py
@@ -80,13 +84,14 @@ def model_variant(n: int, d: int, int_bytes: int, variant: str) -> dict:
     if variant == "malicious":
         pubkey_up += ED25519_PUBKEY_BYTES  # separate signing key
 
-    # Secret-sharing round for dropout recovery.
+    # Secret-sharing round for dropout/abort recovery:
+    # Both variants secret-share BOTH PAIRWISE_MASK_KEY and SELF_MASK_SEED
+    # (dual-secret v6 threshold unmasking). The semi-honest variant reuses the
+    # AEAD-enveloped peer channel without per-share Ed25519 signatures.
     if variant == "malicious":
-        # Shares of BOTH the pairwise seed and the self-mask seed, signed.
         share_up = _shamir_share_round_bytes(n, num_secrets=2, signed=True)
     else:
-        # Semi-honest: shares of the single X25519 key, signed for share integrity.
-        share_up = _shamir_share_round_bytes(n, num_secrets=1, signed=True)
+        share_up = _shamir_share_round_bytes(n, num_secrets=2, signed=False)
 
     # Unmask/reveal round (assume a modest dropout fraction handled off the
     # critical path): a survivor reveals the authenticated unmask-share payload

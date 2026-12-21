@@ -414,9 +414,9 @@ rollback strategy and `docs/DEPLOYMENT_SECURITY.md` for the hardening checklist.
 ## 1. Production chain spec
 
 Build the public-testnet spec from the in-code builder, which already carries
-the production security flags (strict RSA params, no unattested-finalize bridge,
-an explicit on-chain DP budget) and reads bootnodes + telemetry from the
-environment:
+the production security flags (no retired RSA/VSS params, no unattested-finalize
+bridge, an explicit on-chain DP budget, and `computeGovernance.rewardsHalted = true`)
+and reads bootnodes + telemetry from the environment:
 
 ```bash
 # REQUIRED: use only public identities when generating a spec in release CI.
@@ -682,10 +682,12 @@ provide failover (leader rotates on timeout/challenge). Per aggregator host:
   the devnet insecure exception (`FLCHAIN_ALLOW_INSECURE_GRPC=1`) must be unset.
 - **Run the aggregator** (`docker/Dockerfile.aggregator`) with the task's shard
   count (`AGGREGATOR_NUM_SHARDS`), the round-deadline env, and its signer.
-- **S6b exclusion is fail-closed.** With `FLCHAIN_DEPLOYMENT_MODE=production`
-  the aggregator always removes chain-flagged workers from the fold and
-  refuses to start if `AGGREGATOR_ENFORCE_EXCLUSION` is set to anything other
-  than `1`, if `AGGREGATOR_RECEIPT_CONTEXT=0`, or if
+- **S6b whole-cohort evidence gate is fail-closed.** With
+  `FLCHAIN_DEPLOYMENT_MODE=production` the aggregator enforces the chain's S6a/S6b
+  evidence gate (non-empty MAD outlier labels trigger `RoundAuditPending` and
+  hold/abort on the data plane rather than individually removing flagged workers
+  from a masked cohort) and refuses to start if `AGGREGATOR_ENFORCE_EXCLUSION`
+  is set to anything other than `1`, if `AGGREGATOR_RECEIPT_CONTEXT=0`, or if
   `AGGREGATOR_ROUND_ABORT_SECONDS` is not positive. A round whose verdict is
   still missing after `AGGREGATOR_EXCLUSION_WAIT_SECONDS` is held and, at the
   abort cap, abandoned instead of folded. Alert on
