@@ -3549,7 +3549,7 @@ class SubstrateRPCClient:
             self._retry_rpc(
                 "get_constant Aggregation.FlProtocolVersion",
                 lambda: self._substrate.get_constant(
-                    "Aggregation", "FlProtocolVersion"
+                    "Aggregation", "FlProtocolVersion", block_hash=pinned_hash
                 ).value,
             )
         )

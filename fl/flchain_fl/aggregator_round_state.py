@@ -1131,7 +1131,56 @@ class AggregatorRoundStateStore:
             self._validate_file(self.path)
 
     @staticmethod
-    def _migrate_v2_to_v3(connection: sqlite3.Connection) -> None:
+    def _v2_record_shard(kind, task, epoch, worker, index, payload, digest) -> int:
+        """Recover the key from the same messages used for durable replay."""
+        from google.protobuf.message import DecodeError
+
+        from .proto import worker_pb2
+
+        try:
+            if not 0 < len(payload) <= MAX_DURABLE_RECORD_BYTES:
+                raise ValueError("invalid record size")
+            if hashlib.sha256(payload).digest() != digest:
+                raise ValueError("record hash mismatch")
+            expected_index = -1
+            if kind == "chunk":
+                request = worker_pb2.GradientChunkRequest.FromString(payload)
+                shard = request.shard_index
+                expected_index = request.chunk_index
+            elif kind == "submission":
+                request = worker_pb2.MaskedGradientRequest.FromString(payload)
+                if not request.HasField("commitment"):
+                    raise ValueError("missing commitment")
+                shard = request.commitment.shard_index
+            elif kind == "opening":
+                request = worker_pb2.SketchOpeningRequest.FromString(payload)
+                if not request.HasField("opening"):
+                    raise ValueError("missing opening")
+                shard = request.opening.shard_index
+            elif kind == "completion":
+                # Import lazily because the service itself imports this store.
+                from .aggregator import _decode_completion_record
+
+                request, response, _ = _decode_completion_record(payload)
+                shard = response.receipt_shard_index
+                expected_index = _completion_index(
+                    response.receipt_round_id, response.receipt_attempt
+                )
+            else:
+                raise ValueError("unknown record type")
+            if (request.task_id, request.epoch, request.worker_id, expected_index) != (
+                _task_id(task), epoch, _worker_id(worker), index
+            ):
+                raise ValueError("record key mismatch")
+            return _shard_index(shard)
+        except (DecodeError, TypeError, ValueError) as exc:
+            raise AggregatorRoundStateError(
+                f"cannot determine v2 {kind} shard for task {_task_id(task)}, "
+                f"epoch {epoch}. Restore a valid backup or drain using v2 before upgrading"
+            ) from exc
+
+    @classmethod
+    def _migrate_v2_to_v3(cls, connection: sqlite3.Connection) -> None:
         """Atomically migrate legacy schema-v2 tables to shard-keyed schema v3."""
         connection.execute("PRAGMA foreign_keys=OFF")
         try:
@@ -1173,30 +1222,45 @@ class AggregatorRoundStateStore:
                 ) WITHOUT ROWID
                 """
             )
-            connection.execute(
-                """
-                INSERT INTO rounds_v3(
-                    task_id, epoch, shard_index, status, round_seed, survivors,
-                    dropped, first_chunk_at, seed_fixed_at, reveal_phase_at,
-                    phase_hash, result, result_hash
-                )
-                SELECT task_id, epoch, 0, status, round_seed, survivors,
-                       dropped, first_chunk_at, seed_fixed_at, reveal_phase_at,
-                       phase_hash, result, result_hash
-                  FROM rounds
-                """
-            )
-            connection.execute(
-                """
-                INSERT INTO records_v3(
-                    kind, task_id, epoch, shard_index, worker_id, item_index,
-                    payload, payload_hash
-                )
-                SELECT kind, task_id, epoch, 0, worker_id, item_index,
-                       payload, payload_hash
-                  FROM records
-                """
-            )
+            if connection.execute("PRAGMA foreign_key_check(records)").fetchone():
+                raise AggregatorRoundStateError("orphaned v2 round records")
+            # The v2 primary key starts with kind. Index the old table for a
+            # bounded, one-record-at-a-time pass over each task and epoch.
+            connection.execute("CREATE INDEX v2_by_round ON records(task_id, epoch)")
+            for row in connection.execute(
+                "SELECT task_id, epoch, status, round_seed, survivors, dropped, "
+                "first_chunk_at, seed_fixed_at, reveal_phase_at, phase_hash, "
+                "result, result_hash FROM rounds"
+            ):
+                task, epoch, status = row[:3]
+                phase = row[3:9]
+                if cls._phase_hash(task, epoch, *phase) != row[9]:
+                    raise AggregatorRoundStateError("stored v2 round phase hash mismatch")
+                shards = set()
+                for record in connection.execute(
+                    "SELECT kind, task_id, epoch, worker_id, item_index, payload, "
+                    "payload_hash FROM records WHERE task_id=? AND epoch=?",
+                    (task, epoch),
+                ):
+                    shard = cls._v2_record_shard(*record)
+                    shards.add(shard)
+                    connection.execute(
+                        "INSERT INTO records_v3 VALUES (?,?,?,?,?,?,?,?)",
+                        (*record[:3], shard, *record[3:]),
+                    )
+                if not shards:
+                    raise AggregatorRoundStateError(
+                        f"no shard evidence for v2 task {_task_id(task)}, epoch {epoch}. "
+                        "Drain the round using v2 before upgrading"
+                    )
+                # The v2 phase and result cover the entire epoch. Preserve
+                # their contents and bind each phase hash to its new key.
+                for shard in sorted(shards):
+                    phase_hash = cls._phase_hash(task, epoch, *phase, shard_index=shard)
+                    connection.execute(
+                        "INSERT INTO rounds_v3 VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?)",
+                        (task, epoch, shard, status, *phase, phase_hash, *row[10:]),
+                    )
             connection.execute("DROP TABLE records")
             connection.execute("DROP TABLE rounds")
             connection.execute("ALTER TABLE rounds_v3 RENAME TO rounds")
@@ -1205,6 +1269,10 @@ class AggregatorRoundStateStore:
                 "UPDATE metadata SET value=? WHERE key='schema_version'",
                 (str(ROUND_STATE_SCHEMA_VERSION),),
             )
+            if connection.execute("PRAGMA foreign_key_check").fetchone():
+                raise AggregatorRoundStateError(
+                    "aggregator round-state v2->v3 migration failed foreign-key check"
+                )
             connection.execute("COMMIT")
         except Exception:
             if connection.in_transaction:
@@ -1212,11 +1280,6 @@ class AggregatorRoundStateStore:
             raise
         finally:
             connection.execute("PRAGMA foreign_keys=ON")
-        fk_errors = connection.execute("PRAGMA foreign_key_check").fetchall()
-        if fk_errors:
-            raise AggregatorRoundStateError(
-                "aggregator round-state v2->v3 migration failed foreign-key check"
-            )
 
     def _open(self) -> None:
         try:

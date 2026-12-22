@@ -560,29 +560,11 @@ def test_stream_rejects_malformed_frames_without_evicting_honest_sessions():
         server.stop(0)
 
 
-def test_round_state_multi_shard_isolation_v2_migration_and_abandon_purge(tmp_path, monkeypatch):
+@pytest.fixture
+def legacy_round_db(tmp_path):
     import sqlite3
-    from flchain_fl.aggregator import AggregatorWorkerService
     from flchain_fl.aggregator_round_state import AggregatorRoundStateStore
 
-    # 1. Multi-shard isolation in schema v3: same (task, epoch, worker) on
-    #    different shards never collide.
-    store_path = tmp_path / "private-ms" / "rounds.sqlite3"
-    store = AggregatorRoundStateStore(store_path)
-    assert store.put_chunk(
-        7, 5, "w1", 0, b"shard-0-chunk", first_chunk_at=1_800_000_000.0, shard_index=0
-    )
-    assert store.put_chunk(
-        7, 5, "w1", 0, b"shard-1-chunk", first_chunk_at=1_800_000_001.0, shard_index=1
-    )
-    loaded = store.load()
-    assert [(r.task_id, r.epoch, r.shard_index) for r in loaded] == [(7, 5, 0), (7, 5, 1)]
-    assert loaded[0].chunks == (b"shard-0-chunk",)
-    assert loaded[1].chunks == (b"shard-1-chunk",)
-    store.close()
-
-    # 2. Backward-compat migration from schema v2 -> v3 preserves existing rows
-    #    under shard_index=0.
     v2_path = tmp_path / "private-v2" / "rounds.sqlite3"
     v2_path.parent.mkdir(mode=0o700, parents=True)
     conn = sqlite3.connect(v2_path)
@@ -625,26 +607,151 @@ def test_round_state_multi_shard_isolation_v2_migration_and_abandon_purge(tmp_pa
         "VALUES (?, 3, 'active', ?, ?)",
         (task_bytes, 1_800_000_000.0, phase_hash),
     )
-    payload = b"legacy-v2-chunk"
-    conn.execute(
-        "INSERT INTO records(kind, task_id, epoch, worker_id, item_index, payload, payload_hash) "
-        "VALUES ('chunk', ?, 3, 'w-legacy', 0, ?, ?)",
-        (task_bytes, payload, hashlib.sha256(payload).digest()),
-    )
     conn.commit()
-    conn.close()
     v2_path.chmod(0o600)
 
-    migrated = AggregatorRoundStateStore(v2_path)
-    migrated_rounds = migrated.load()
-    assert len(migrated_rounds) == 1
-    assert migrated_rounds[0].task_id == 42
-    assert migrated_rounds[0].epoch == 3
-    assert migrated_rounds[0].shard_index == 0
-    assert migrated_rounds[0].chunks == (payload,)
-    migrated.close()
+    def insert(kind, worker, index, payload):
+        conn.execute(
+            "INSERT INTO records VALUES (?, ?, 3, ?, ?, ?, ?)",
+            (kind, task_bytes, worker, index, payload, hashlib.sha256(payload).digest()),
+        )
+        conn.commit()
 
-    # 3. _abandon_round_locked purges prior-attempt SQLite rows and *_wall_at
+    try:
+        yield v2_path, conn, insert
+    finally:
+        conn.close()
+
+
+def test_v2_migration_splits_phase_and_preserves_retries(legacy_round_db):
+    from flchain_fl.aggregator_round_state import AggregatorRoundStateStore
+
+    path, conn, insert = legacy_round_db
+    chunks = {}
+    for shard in (0, 7):
+        worker = f"worker-{shard}"
+        chunks[shard] = worker_pb2.GradientChunkRequest(
+            task_id=42, epoch=3, worker_id=worker, shard_index=shard, masked_chunk=b"abc"
+        ).SerializeToString()
+        insert("chunk", worker, 0, chunks[shard])
+    message = worker_pb2.MaskedGradientRequest(task_id=42, epoch=3, worker_id="w")
+    message.commitment.shard_index = 7
+    insert("submission", "w", -1, message.SerializeToString())
+    conn.close()
+    store = AggregatorRoundStateStore(path)
+    rows = store.load()
+    assert [(r.shard_index, r.chunks) for r in rows] == [(0, (chunks[0],)), (7, (chunks[7],))]
+    assert rows[1].submissions == (message.SerializeToString(),)
+    assert rows[0].first_chunk_at == rows[1].first_chunk_at == 1_800_000_000.0
+    assert not store.put_chunk(
+        42, 3, "worker-7", 0, chunks[7], first_chunk_at=1_800_000_001.0, shard_index=7
+    )
+    store.close()
+    store = AggregatorRoundStateStore(path)
+    assert store.load() == rows
+    store.delete_round(42, 3, shard_index=7)
+    store.close()
+    store = AggregatorRoundStateStore(path)
+    assert store.load() == (rows[0],)
+    store.close()
+
+
+@pytest.mark.parametrize("complete", [False, True])
+def test_v2_completion_identifies_nonzero_shard(legacy_round_db, complete):
+    from flchain_fl.aggregator import (
+        THRESHOLD_UNMASK_PROTOCOL_VERSION, _encode_completion_record,
+    )
+    from flchain_fl.aggregator_round_state import (
+        AggregatorRoundStateStore, _encode_result, _RESULT_HASH_DOMAIN,
+    )
+
+    path, conn, insert = legacy_round_db
+    request = worker_pb2.SketchOpeningRequest(task_id=42, epoch=3, worker_id="w")
+    request.opening.task_id = 42
+    request.opening.epoch = 3
+    request.opening.worker_id = "w"
+    request.opening.shard_index = 5
+    response = worker_pb2.SketchOpeningResponse(
+        accepted=True, completion_receipt=True, receipt_shard_index=5,
+        receipt_signature=b"s" * 64, receipt_signer=b"k" * 32,
+        receipt_protocol_version=THRESHOLD_UNMASK_PROTOCOL_VERSION,
+        payload_root=b"p" * 32, masked_payload_hash=b"h" * 32,
+    )
+    framed = _encode_completion_record(request, response, b"w" * 32)
+    insert("completion", "w", 0, framed)
+    if complete:
+        result = _encode_result(dict(
+            task_id=42, epoch=3, num_workers=1, vector_length=4,
+            shard_ranges=True, round_seed=b"s" * 32, survivors=["w"], dropped=[],
+            participant_set_hash=b"p" * 32, transcript_hash=b"t" * 32,
+            aggregate_sketch_hash=b"a" * 32,
+        ))
+        conn.execute(
+            "UPDATE rounds SET status='complete', result=?, result_hash=?",
+            (result, hashlib.sha256(_RESULT_HASH_DOMAIN + result).digest()),
+        )
+        conn.commit()
+    else:
+        insert("opening", "w", -1, request.SerializeToString())
+    conn.close()
+    store = AggregatorRoundStateStore(path)
+    row, = store.load()
+    assert row.shard_index == 5 and row.completions == (framed,)
+    assert row.openings == (() if complete else (request.SerializeToString(),))
+    assert (row.result is not None) == complete
+    store.close()
+
+
+@pytest.mark.parametrize("problem", ["empty", "malformed", "wrong-key", "bad-phase"])
+def test_v2_ambiguous_records_roll_back(legacy_round_db, problem):
+    import sqlite3
+    from flchain_fl.aggregator_round_state import (
+        AggregatorRoundStateError, AggregatorRoundStateStore,
+    )
+
+    path, conn, insert = legacy_round_db
+    if problem != "empty":
+        payload = worker_pb2.GradientChunkRequest(
+            task_id=42, epoch=3, worker_id="w", shard_index=4
+        ).SerializeToString()
+        insert("chunk", "w", 0, payload)
+        if problem == "bad-phase":
+            conn.execute("UPDATE rounds SET phase_hash=zeroblob(32)")
+            conn.commit()
+        else:
+            insert("chunk", "x", 0, payload if problem == "wrong-key" else b"invalid")
+    original = conn.execute("SELECT * FROM records").fetchall()
+    conn.close()
+    with pytest.raises(AggregatorRoundStateError, match="v2"):
+        AggregatorRoundStateStore(path)
+    conn = sqlite3.connect(path)
+    assert conn.execute("SELECT value FROM metadata").fetchone() == ("2",)
+    assert conn.execute("SELECT * FROM records").fetchall() == original
+    assert not conn.execute("SELECT name FROM sqlite_master WHERE name LIKE '%_v3'").fetchall()
+    conn.close()
+
+
+def test_round_state_multi_shard_isolation_and_abandon_purge(tmp_path, monkeypatch):
+    from flchain_fl.aggregator import AggregatorWorkerService
+    from flchain_fl.aggregator_round_state import AggregatorRoundStateStore
+
+    # Multi-shard isolation in schema v3: same (task, epoch, worker) on
+    #    different shards never collide.
+    store_path = tmp_path / "private-ms" / "rounds.sqlite3"
+    store = AggregatorRoundStateStore(store_path)
+    assert store.put_chunk(
+        7, 5, "w1", 0, b"shard-0-chunk", first_chunk_at=1_800_000_000.0, shard_index=0
+    )
+    assert store.put_chunk(
+        7, 5, "w1", 0, b"shard-1-chunk", first_chunk_at=1_800_000_001.0, shard_index=1
+    )
+    loaded = store.load()
+    assert [(r.task_id, r.epoch, r.shard_index) for r in loaded] == [(7, 5, 0), (7, 5, 1)]
+    assert loaded[0].chunks == (b"shard-0-chunk",)
+    assert loaded[1].chunks == (b"shard-1-chunk",)
+    store.close()
+
+    # _abandon_round_locked purges prior-attempt SQLite rows and *_wall_at
     #    entries so retries with different bytes do not trip _round_state_fault.
     monkeypatch.setenv("FLCHAIN_DEPLOYMENT_MODE", "local")
     monkeypatch.setenv("FLCHAIN_THRESHOLD_UNMASK", "1")

@@ -232,6 +232,10 @@ def test_get_round_context_hash_pins_finalized_head_and_unwraps_some_sketch_conf
             }
         return None
 
+    def fake_constant(module, name, *, block_hash=None):
+        queries.append((module, name, [], block_hash))
+        return type("_Const", (), {"value": 8})()
+
     client._query_value = fake_query
     client._retry_rpc = lambda _label, fn: fn()
     client._substrate = type(
@@ -239,9 +243,7 @@ def test_get_round_context_hash_pins_finalized_head_and_unwraps_some_sketch_conf
         (),
         {
             "get_block_hash": staticmethod(lambda n: "0x" + "22" * 32),
-            "get_constant": staticmethod(
-                lambda m, c: type("_Const", (), {"value": 8})()
-            ),
+            "get_constant": staticmethod(fake_constant),
         },
     )()
 
@@ -261,4 +263,5 @@ def test_get_round_context_hash_pins_finalized_head_and_unwraps_some_sketch_conf
     assert queries == [
         ("Aggregation", "Rounds", [9, 1], finalized_hash),
         ("TaskRegistry", "Tasks", [9], finalized_hash),
+        ("Aggregation", "FlProtocolVersion", [], finalized_hash),
     ]
