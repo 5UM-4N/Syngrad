@@ -15,16 +15,16 @@ Version tags use the `vX.Y.Z` format.
   `54 -> 55`, `FL_PROTOCOL_VERSION` `13 -> 14`, Python client supported range
   `55..=55`, and `COMPLETION_RECEIPT_PROTOCOL_VERSION` to `14` with matching
   Rust/Python v14 golden vectors.
-- Replace raw `IdentityFee` with `ScaledWeightToFee` (`1 planck / ms` of
-  `ref_time`, rounded up for non-zero weight) so normal FL extrinsics no longer
-  dwarf `BaseRewardPerCommitment`.
+- Charge one planck per started millisecond of reference time and one per
+  started 16 bytes. Check the full inclusion fee for a representative signed
+  `submit_commitment` against `BaseRewardPerCommitment`.
+- Configure Recovery and five council seats in the governed release rehearsal
+  to satisfy the new genesis checks when Emergency is enabled.
 - Align `ComputeEconomics::BlocksPerYear` to 3 s Aura slots (`10_512_000`) and
   raise `Aggregation::AnomalyAuditTimeoutBlocks` from `1600` to `2000` blocks
   (> 1805-block worst-case retryable challenge horizon).
 - Harden pallets (`dpos`, `task-registry`, `aggregation`, `fl-pow`, `rewards`,
   `compute-settlement`, `compute-economics`, `compute-governance`), `chain/node`,
-  `privacy` (zeroization, constant-time GF arithmetic, RDP/masking bounds, GIL
-  release), Python FL/compute/DA/audit/transport stacks, Docker/CI/ops scripts,
   and `scripts/check_protocol_manifest.py` (removing self-scanned
   `"FLCHAIN-LOCAL-"` from `protocol/current-capabilities.json`).
 

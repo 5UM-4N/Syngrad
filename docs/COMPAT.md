@@ -37,12 +37,20 @@ explicitly reset).
     (would re-deadlock on the next FL protocol bump) or dropping the
     `protocol_version == T::FlProtocolVersion::get()` check (would permit
     cross-version receipt replay).
-- **Scaled `WeightToFee`**: Replaces raw `IdentityFee<Balance>` (which charged
-  `1 planck / ref_time` picosecond, making a ~20 ms `submit_commitment` cost
-  ~2×10¹⁰ plancks vs. `BaseRewardPerCommitment = 100` plancks) with
-  `ScaledWeightToFee` (`ceil(ref_time / WEIGHT_REF_TIME_PER_MILLIS)`, i.e. 1
-  planck per millisecond, 0 for zero weight, minimum 1 planck for any non-zero
-  weight, ~20 plancks for a 20 ms `submit_commitment`).
+- **Transaction fee budget (ADR)**. A representative signed `submit_commitment`
+  with all metadata and no tip should cost less than the 100-planck
+  `BaseRewardPerCommitment` at genesis. Raw `IdentityFee` charged about
+  2×10¹⁰ plancks for 20 ms. Even after scaling execution, the old one-planck
+  byte price would exceed the budget on length alone. Free bytes would leave
+  block space unpriced. For all extrinsics, `ScaledWeightToFee` charges one
+  planck per started millisecond of reference time and `ScaledLengthToFee`
+  charges one per started 16 bytes of SCALE encoding. The runtime test queries
+  `TransactionPayment` for the base, length, dispatch and extension fees together.
+  This budget covers a single inclusion. Reward eligibility and the candidate
+  reward halt are unchanged.
+- **Governed release rehearsal**. Configuring Emergency requires a stricter
+  Recovery policy at genesis. The disposable network uses five council seats
+  for a proposer, three Recovery approvals and a separate executor.
 - **3-second Aura slot alignment (`ComputeEconomics::BlocksPerYear`)**: Updates
   `BlocksPerYear` from `5_256_000` (6 s slots) to `10_512_000` (`365 * 86_400 / 3`
   at the live 3 000 ms Aura slot duration) so annual budgets and vesting cliffs
@@ -55,7 +63,7 @@ explicitly reset).
 - **Cross-stack parity & client floor**: Python `SubstrateRPCClient` accepts
   `spec_version` `55` only (`MIN_SUPPORTED_SPEC_VERSION = MAX_SUPPORTED_SPEC_VERSION = 55`).
   `protocol/current-capabilities.json` removes the self-scanned `"FLCHAIN-LOCAL-"`
-  artifact and records `FLCHAIN_COMPUTE_PG_LOCK_V1`. `formal/lean/FlchainFormal/Params.lean`
+  artifact. `formal/lean/FlchainFormal/Params.lean`
   and `fl/tests/test_spec54_math.py` mirror the spec 55 constants. Upgrade node
   and all FL/compute daemons together and regenerate runtime fingerprints and
   B4 calibration evidence for the built commit/image. No production deployment,

@@ -21,6 +21,12 @@ Since runtime 53, candidate no-reward mode is enforced through governance-owned
 commitments while halted create no reward contribution or escrow draw (see
 [ADR 0088](adr/0088-onchain-reward-kill-switch.md)).
 
+Spec 55 charges for execution and signed transaction length even when rewards
+are halted. The [fee budget](COMPAT.md) compares one signed commitment's
+inclusion fee with the nominal base reward. Workers must also budget for other
+round transactions and any tips. Reward eligibility still depends on verification
+and settlement.
+
 Spec 50 / FL protocol 11 security admission and outstanding-liability rules are
 specified in [ADR 0061](adr/0061-security-admission-and-liability.md): production
 DA fails closed, cohort preparation is signed by the worker, slashed reserves

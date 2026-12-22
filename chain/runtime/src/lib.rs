@@ -19,7 +19,7 @@ use frame_support::genesis_builder_helper;
 use frame_support::{
     PalletId, construct_runtime, derive_impl, parameter_types,
     traits::{ConstBool, ConstU8, ConstU16, ConstU32, ConstU64, ConstU128, KeyOwnerProofSystem},
-    weights::{ConstantMultiplier, Weight, WeightToFee, constants::WEIGHT_REF_TIME_PER_MILLIS},
+    weights::{Weight, WeightToFee, constants::WEIGHT_REF_TIME_PER_MILLIS},
 };
 use pallet_transaction_payment::{self, FungibleAdapter};
 use sp_api::impl_runtime_apis;
@@ -184,7 +184,7 @@ pub const VERSION: RuntimeVersion = RuntimeVersion {
     // upgrading from <54 halts rewards until governance explicitly resumes them.
     // 55: FL_PROTOCOL_VERSION 14. Unblocks `SelectiveOmissionV3` completion receipts
     // at current FL protocol versions (v14 completion receipts), scales `WeightToFee`
-    // from raw `IdentityFee` to 1 planck / ms (`ScaledWeightToFee`), aligns
+    // to 1 planck / ms and `LengthToFee` to 1 planck / 16 encoded bytes, aligns
     // `ComputeEconomics::BlocksPerYear` to 3 s Aura slots (10_512_000), and raises
     // `AnomalyAuditTimeoutBlocks` from 1600 to 2000 (> 1805 worst-case retryable
     // challenge horizon). No call-index or SCALE storage-layout changes.
@@ -378,16 +378,7 @@ impl pallet_balances::Config for Runtime {
     type RuntimeFreezeReason = RuntimeFreezeReason;
 }
 
-parameter_types! {
-    pub const TransactionByteFee: Balance = 1;
-}
-
-/// Scales `ref_time` picoseconds into plancks at 1 planck per millisecond
-/// (`WEIGHT_REF_TIME_PER_MILLIS = 1_000_000_000`), rounding up so any
-/// non-zero weight pays at least 1 planck while normal FL extrinsics
-/// (e.g. ~20 ms `submit_commitment` -> 20 plancks) stay below
-/// `BaseRewardPerCommitment` (100 plancks) instead of 2e10 plancks under
-/// raw `IdentityFee`.
+/// Charge one planck per started millisecond of reference time.
 pub struct ScaledWeightToFee;
 impl WeightToFee for ScaledWeightToFee {
     type Balance = Balance;
@@ -397,12 +388,24 @@ impl WeightToFee for ScaledWeightToFee {
     }
 }
 
+/// TransactionPayment passes the signed SCALE length in `ref_time` here.
+/// Price each started 16-byte unit so a normal commitment can cover both
+/// length and execution fees within the base reward, even with all metadata.
+pub struct ScaledLengthToFee;
+impl WeightToFee for ScaledLengthToFee {
+    type Balance = Balance;
+
+    fn weight_to_fee(length: &Weight) -> Self::Balance {
+        u128::from(length.ref_time().div_ceil(16))
+    }
+}
+
 impl pallet_transaction_payment::Config for Runtime {
     type RuntimeEvent = RuntimeEvent;
     type OnChargeTransaction = FungibleAdapter<Balances, ()>;
     type OperationalFeeMultiplier = ConstU8<5>;
     type WeightToFee = ScaledWeightToFee;
-    type LengthToFee = ConstantMultiplier<Balance, TransactionByteFee>;
+    type LengthToFee = ScaledLengthToFee;
     type FeeMultiplierUpdate = ();
     type WeightInfo = ();
 }
@@ -1622,7 +1625,6 @@ mod tests {
             <Runtime as super::pallet_compute_economics::Config>::BlocksPerYear::get();
         let anomaly_timeout: u32 =
             <Runtime as pallet_aggregation::Config>::AnomalyAuditTimeoutBlocks::get();
-        let base_reward: u128 = <Runtime as pallet_rewards::Config>::BaseRewardPerCommitment::get();
         assert_eq!(blocks_per_year, 10_512_000);
         assert_eq!(anomaly_timeout, 2_000);
         assert!(anomaly_timeout > 1_805);
@@ -1632,10 +1634,9 @@ mod tests {
             super::ScaledWeightToFee::weight_to_fee(&Weight::from_parts(1, 0)),
             1,
         );
-        let commit_fee =
-            super::ScaledWeightToFee::weight_to_fee(&Weight::from_parts(20_000_000_000, 0));
-        assert_eq!(commit_fee, 20);
-        assert!(commit_fee < base_reward);
+        for (bytes, fee) in [(0, 0), (1, 1), (16, 1), (17, 2)] {
+            assert_eq!(super::TransactionPayment::length_to_fee(bytes), fee);
+        }
         assert_eq!(
             super::ScaledWeightToFee::weight_to_fee(&Weight::from_parts(
                 WEIGHT_REF_TIME_PER_SECOND,
@@ -1643,6 +1644,81 @@ mod tests {
             )),
             1_000,
         );
+    }
+
+    #[test]
+    fn signed_commitment_inclusion_fee_fits_base_reward() {
+        use super::{Address, RuntimeCall, SignedExtra, TransactionPayment, UncheckedExtrinsic};
+        use codec::Encode;
+        use sp_core::{Pair, sr25519};
+        use sp_runtime::generic::{Era, SignedPayload};
+
+        new_test_ext().execute_with(|| {
+            // Include every optional metadata field. The transaction is signed
+            // for fee calculation only, without dispatching a training round.
+            let pair = sr25519::Pair::from_seed(&[42; 32]);
+            let worker = AccountId::from(pair.public().0);
+            let commitment = flchain_fl_pow::GradientCommitmentData {
+                worker: worker.clone(),
+                task_id: 1,
+                shard_index: 0,
+                epoch: 1,
+                num_samples: 128,
+                num_steps: 50,
+                dp_sigma_quantized: 800_000,
+                dp_noise_commitment: [1; 32],
+                vrf_output: Default::default(),
+                submitted_at: 1,
+                model_hash: [2; 32],
+                verification_profile: VerificationProfile::V2Sketch,
+                update_root: [3; 32],
+                masked_payload_hash: [4; 32],
+                params_id: [5; 32],
+                vector_meta: Some(flchain_fl_pow::VectorCommitmentMetaData {
+                    vector_len: 1_048_576,
+                    chunk_count: 64,
+                    quantization_version: flchain_fl_pow::V21_QUANTIZATION_VERSION,
+                    payload_root: Some([6; 32]),
+                }),
+                dp_policy: Some(flchain_fl_pow::DpPolicyData {
+                    sample_rate_milli: 1_000,
+                    clip_norm_quantized: 1_000_000,
+                    accountant_id: flchain_fl_pow::DP_ACCOUNTANT_ID_RDP,
+                }),
+                transcript_meta: Some(flchain_fl_pow::TrainingTranscriptMetaData {
+                    training_commitment: [7; 32],
+                    transcript_root: [8; 32],
+                    num_leaves: 50,
+                    scale_log2: 16,
+                }),
+            };
+            let call = RuntimeCall::FlPow(flchain_fl_pow::Call::submit_commitment { commitment });
+            let extra: SignedExtra = (
+                frame_system::CheckNonZeroSender::new(),
+                frame_system::CheckSpecVersion::new(),
+                frame_system::CheckTxVersion::new(),
+                frame_system::CheckGenesis::new(),
+                frame_system::CheckEra::from(Era::Immortal),
+                frame_system::CheckNonce::from(0),
+                frame_system::CheckWeight::new(),
+                pallet_transaction_payment::ChargeTransactionPayment::from(0),
+            );
+            let payload = SignedPayload::<RuntimeCall, _>::new(call, extra).unwrap();
+            let signature = payload.using_encoded(|data| pair.sign(data));
+            let (call, extra, _) = payload.deconstruct();
+            let xt =
+                UncheckedExtrinsic::new_signed(call, Address::Id(worker), signature.into(), extra);
+            let len = u32::try_from(xt.encoded_size()).unwrap();
+            // query_fee_details includes the base fee and the declared dispatch
+            // and extension weights as well as the actual signed length.
+            let details = TransactionPayment::query_fee_details(xt, len);
+            let fee = details.final_fee();
+            let inclusion = details.inclusion_fee.unwrap();
+            assert_eq!(inclusion.len_fee, u128::from(len.div_ceil(16)));
+            assert!(inclusion.adjusted_weight_fee >= 20);
+            let reward: u128 = <Runtime as pallet_rewards::Config>::BaseRewardPerCommitment::get();
+            assert!(fee < reward, "{len} bytes cost {fee}, base reward {reward}");
+        });
     }
 
     #[test]
