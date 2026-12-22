@@ -658,9 +658,8 @@ def test_v2_migration_splits_phase_and_preserves_retries(legacy_round_db):
 
 @pytest.mark.parametrize("complete", [False, True])
 def test_v2_completion_identifies_nonzero_shard(legacy_round_db, complete):
-    from flchain_fl.aggregator import (
-        THRESHOLD_UNMASK_PROTOCOL_VERSION, _encode_completion_record,
-    )
+    from flchain_fl.aggregator import _encode_completion_record
+    from flchain_fl.receipts import COMPLETION_RECEIPT_PROTOCOL_VERSION
     from flchain_fl.aggregator_round_state import (
         AggregatorRoundStateStore, _encode_result, _RESULT_HASH_DOMAIN,
     )
@@ -674,7 +673,7 @@ def test_v2_completion_identifies_nonzero_shard(legacy_round_db, complete):
     response = worker_pb2.SketchOpeningResponse(
         accepted=True, completion_receipt=True, receipt_shard_index=5,
         receipt_signature=b"s" * 64, receipt_signer=b"k" * 32,
-        receipt_protocol_version=THRESHOLD_UNMASK_PROTOCOL_VERSION,
+        receipt_protocol_version=COMPLETION_RECEIPT_PROTOCOL_VERSION,
         payload_root=b"p" * 32, masked_payload_hash=b"h" * 32,
     )
     framed = _encode_completion_record(request, response, b"w" * 32)

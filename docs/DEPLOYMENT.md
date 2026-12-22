@@ -974,6 +974,8 @@ For every v6 round, start and monitor the control plane in this order:
    If a round has no shard evidence or a record is inconsistent, migration
    rolls back. Restore a consistent backup or use the previous version to
    finish and settle those rounds before retrying. Keep the journal intact.
+   When changing the completion receipt protocol as well, drain live rounds
+   and openings under the old protocol first, as described in [COMPAT](COMPAT.md).
    Active input, model checkpoint and
    secret-bearing unmask state are not interchangeable. On restart, reconcile
    exact hashes and context; missing or contradictory state is a fail-closed
