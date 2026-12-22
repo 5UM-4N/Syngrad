@@ -2109,19 +2109,52 @@ def test_execution_profile_mismatch_enforces_dp_sigma():
     assert _execution_profile_mismatch({"dp_sigma": True}, {"dp_sigma": 1.0}) is not None
 
 
-@pytest.mark.parametrize("dtype_name", ["float16", "bfloat16"])
-def test_tie_flipper_margin_strictly_flips_in_low_precision(dtype_name):
+@pytest.mark.parametrize("dtype_name", ["float16", "bfloat16", "float32"])
+@pytest.mark.parametrize("case", ["tie", "near", "limit"])
+def test_tie_flipper_preserves_pooled_values_and_routes_gradients(dtype_name, case):
     torch = pytest.importorskip("torch")
     from flchain_fl.step_reexec import _tie_flipper
 
     dtype = getattr(torch, dtype_name)
     pool = torch.nn.MaxPool2d(2)
-    h = torch.tensor([[[[1.0, 1.0], [0.5, 0.5]]]], dtype=dtype)
+    top = torch.finfo(dtype).max if case == "limit" else 1.0
+    second = 1.0 - torch.finfo(dtype).eps / 2 if case == "near" else top
+    h = torch.tensor(
+        [[[[top, second, 1024.0, 0.0], [0.5, 0.5, 0.0, 0.0]]]],
+        dtype=dtype,
+        requires_grad=True,
+    )
     hook = _tie_flipper(pool, [(0, 1)])
     (flipped,) = hook(pool, (h,))
     assert flipped.dtype == dtype
-    # Position 1 (0, 1) must strictly exceed position 0 (0, 0) in fp16/bf16!
     assert flipped[0, 0, 0, 1] > flipped[0, 0, 0, 0]
+    assert torch.equal(flipped[..., 2:], h[..., 2:])
+    pooled = pool(flipped)
+    assert torch.equal(pooled, pool(h))
+    pooled.backward(torch.ones_like(pooled))
+    expected = torch.zeros_like(h)
+    expected[0, 0, 0, 1:3] = 1
+    assert torch.equal(h.grad, expected)
+
+
+@pytest.mark.parametrize("dtype_name", ["float16", "bfloat16", "float32"])
+def test_tie_flipper_opens_a_zero_gate_without_changing_the_maximum(dtype_name):
+    torch = pytest.importorskip("torch")
+    from flchain_fl.step_reexec import _tie_flipper, gate_open
+
+    pool = torch.nn.MaxPool2d(2)
+    x = torch.tensor(
+        [[[[-1.0, 0.0], [-1.0, -1.0]]]],
+        dtype=getattr(torch, dtype_name),
+        requires_grad=True,
+    )
+    h = torch.relu(x)
+    hook = _tie_flipper(pool, [(0, gate_open(1))], {id(h): (h, x)})
+    (flipped,) = hook(pool, (h,))
+    pooled = pool(flipped)
+    assert pooled.item() == 0.0
+    pooled.backward()
+    assert x.grad.flatten().tolist() == [0.0, 1.0, 0.0, 0.0]
 
 
 def test_step_reexec_clip_grad_norm_raises_on_nonfinite_grad():

@@ -1415,7 +1415,6 @@ def test_audit_is_pott_bound_fails_closed_on_rpc_errors():
 
 
 def test_prune_finished_audit_reveals_persists_manifest_before_deleting_envelope():
-    from types import SimpleNamespace
     from flchain_fl.audit_reveal_state import PREPARED_ENVELOPE_DIGEST_FIELD
 
     worker = FLWorker(FLConfig(), InMemoryChainClient())
