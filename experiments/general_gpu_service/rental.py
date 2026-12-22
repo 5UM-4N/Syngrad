@@ -34,6 +34,8 @@ def targets(instances, plan, *, on_error=None):
             if item.get("label") in plan["labels"]:
                 if item.get("num_gpus") != 1 or item.get("machine_id") not in plan["machines"]:
                     raise PermissionError("rental identity mismatch")
+                if type(item.get("id")) is not int or item["id"] <= 0:
+                    raise ValueError("missing or invalid instance id")
                 matches.append(item)
         except Exception as exc:
             if on_error is None:
@@ -67,21 +69,26 @@ def watch(path):
             try:
                 plan = json.loads(path.read_text())
                 raw_instances = api("GET", "/instances/", plan["key_file"])["instances"]
-                items = targets(
-                    raw_instances,
-                    plan,
-                    on_error=lambda item, exc: write_event(
-                        {
-                            "at": time.time(),
-                            "event": "instance_mismatch",
-                            "id": item.get("id") if isinstance(item, dict) else None,
-                            "type": type(exc).__name__,
-                        }
-                    ),
-                )
+                if not isinstance(raw_instances, list):
+                    raise ValueError("invalid instance inventory")
+                mismatches = 0
+
+                def record_mismatch(item, exc):
+                    nonlocal mismatches
+                    mismatches += 1
+                    write_event({
+                        "at": time.time(),
+                        "event": "instance_mismatch",
+                        "id": item.get("id") if isinstance(item, dict) else None,
+                        "type": type(exc).__name__,
+                    })
+
+                items = targets(raw_instances, plan, on_error=record_mismatch)
                 consecutive_errors = 0
                 write_event({"at": time.time(), "ids": [x["id"] for x in items], "event": "poll"})
-                if plan.get("creation_done") and not items:
+                # A partial inventory can identify valid release targets, but
+                # only a clean follow-up poll can confirm that none remain.
+                if plan.get("creation_done") and not items and not mismatches:
                     write_event({"at": time.time(), "event": "absence_verified"})
                     return
                 if time.time() >= plan["deadline"] or plan.get("release"):

@@ -140,7 +140,7 @@ def gen_secagg() -> None:
     rows_tex = "\n".join(lines)
     body = f"""\\begin{{table}}[htbp]
 \\centering
-\\caption{{Secure-aggregation control-plane overhead per worker (\\emph{{analytic}} model, \\texttt{{sim\\_secagg\\_overhead.py}}). Excludes the identical masked-vector payload and models dual-secret (\\texttt{{PAIRWISE\\_MASK\\_KEY}} + \\texttt{{SELF\\_MASK\\_SEED}}) threshold sharing; omits the malicious-consistency round, which is a semi-honest confidentiality tradeoff rather than an input-validity proof.}}
+\\caption{{Secure-aggregation control-plane overhead per worker (\\emph{{analytic}} model, \\texttt{{sim\\_secagg\\_overhead.py}}). Both variants send signed shares of two secrets to every peer. The semi-honest variant omits a separate signing key and consistency check. Both exclude the masked vector and use a common 41-byte reveal allowance.}}
 \\label{{tab:secagg-overhead}}
 \\begin{{tabular}}{{@{{}}rrrr@{{}}}}
 \\toprule
