@@ -131,9 +131,13 @@ Production validation also requires:
   `FLCHAIN_DP_AUDIT_REVEAL_DIR` limited to an explicitly acknowledged
   `FLCHAIN_SINGLE_HOST_REHEARSAL=1`; do not export the POSIX mailbox as a
   production multi-host bridge.
-- Run runtime spec 54, FL protocol 13 workers, and a protocol-13 aggregator as
-  one coordinated deployment (always verify against
-  `protocol/current-capabilities.json`). The aggregator's unmask-plan provider
+- Deploy the runtime, workers, aggregator and verifiers from the same revision.
+  Check the node's `specVersion` against the Python client range and the
+  network FL protocol against `fl_protocol_version` in the
+  [capability manifest](../protocol/current-capabilities.json). Spec 54 uses
+  FL 13. The spec 55 upgrade requires FL 14 and a spec 55 client. Drain active
+  rounds and openings before that upgrade, or reset the test chain as described
+  in [COMPAT](COMPAT.md). The aggregator's unmask-plan provider
   must read one GRANDPA-finalized chain decision and persist the finality
   reference, exact survivor/dropped sets and plan hash. Best-head or
   timeout-local dropout classifications are not production authorization.

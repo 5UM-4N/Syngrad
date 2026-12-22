@@ -203,11 +203,11 @@ digest is always `AuditRevealDigestConflict`.
 `FlPow.AuditRevealDigests[audit_key]` is retained
 with the audit bindings until terminal base/challenge cleanup.
 
-At runtime spec 37 the envelope still uses schema
+At runtime spec 37 the envelope used schema
 `flchain-dp-audit-reveal-v3` and signature domain
-`FLCHAIN-AUDIT-REVEAL-ENVELOPE-V2`, but both the outer envelope and canonical
-context bind current `protocol_version=6`. Therefore its exact signed bytes and
-digest are not protocol-5-compatible: the pinned digest changes from
+`FLCHAIN-AUDIT-REVEAL-ENVELOPE-V2`. The envelope and canonical context both
+bound `protocol_version=6`. This changed the signed bytes and the pinned
+digest from
 `393deaec61476a5dc3e4b4791bc83dbaaaab3d49855ed70c8df1d0a82ecc0694` to
 `4eb4c97dfd0d6677f7cdc98ac01853b4280c4c492a59160c4848dbb76cace850`.
 Runtime spec 41 binds `protocol_version=7` (PoTT v3, ADR 0049) with the same
@@ -215,10 +215,12 @@ schema and domain, so the pinned digest rolls again to
 `cf3fec0e8913dc755755c56d81c1ce078d48e6f1df03942c05e8170a64ac87e0`.
 Runtime spec 43 binds `protocol_version=8` (PoTT v4, ADR 0052), rolling it to
 `c39f95e54f3103bbbb2325b20350911e38df4a81679a000645698bc696916f27`.
-Runtime spec 44 binds `protocol_version=9` (VSS removed, ADR 0055), and
-subsequent bumps advance the bound protocol version through the current runtime
-spec 54 / FL protocol 13 (`protocol/current-capabilities.json` holds the
-authoritative current spec/protocol versions and domain separators).
+The V5 audit reveal envelope and its canonical context still bind
+`protocol_version=8`, as defined in [audit_reveal_v5.py](../fl/flchain_fl/audit_reveal_v5.py).
+Runtime spec 44 raised the network protocol to 9 (ADR 0055) without changing
+this field. Use the [capability manifest](../protocol/current-capabilities.json)
+for the network version and [receipts.py](../fl/flchain_fl/receipts.py) for
+the version emitted on a full-payload completion receipt.
 
 The Python chain clients expose:
 

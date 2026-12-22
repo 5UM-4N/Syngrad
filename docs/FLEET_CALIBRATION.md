@@ -626,7 +626,7 @@ and archived, fleet calibration remains a launch gate.
 
 ## FL13 state and rollout coverage
 
-Runtime 52+ (current spec 54 / FL13) audits five distinct steps: the original
+Runtime 52 and later audit five distinct steps: the original
 three uniform anchors plus a three-step continuous replay window. Calibrate
 this exact predicate using schema-2 reports, frozen epsilon candidates and
 manifests. The five correlated openings are not five uniform independent

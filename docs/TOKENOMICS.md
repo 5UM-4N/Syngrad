@@ -8,7 +8,7 @@ storage, and the generated protocol manifest are authoritative; this document
 explains the economic relationship between the bond, slash, audit rate, task
 budget, and backed reward liability.
 
-Runtime 53+ (currently spec 54 / FL protocol 13) includes a governance reward
+Runtime 54 introduced a governance reward
 halt (`computeGovernance.rewardsHalted`) that blocks settlement, maturation,
 claims and new reward contributions without erasing pre-halt rights; unsettled
 liabilities still block unbonding until resumption and settlement (see

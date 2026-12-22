@@ -1,7 +1,8 @@
 # Open issues after the 2026-11-12 math review
 
-Current status: runtime 54 / FL 13; no deployment is claimed (production
-rewards remain halted under ADR 0088 `computeGovernance.rewardsHalted`). Spec-53
+The [checkout manifest](../protocol/current-capabilities.json) identifies
+the candidate. Production rewards remain halted under ADR 0088
+(`computeGovernance.rewardsHalted`). Spec-53
 decisions are in [ADR 0087](adr/0087-audit-risk-fixes.md). The findings below
 retain their historical spec-52 evidence; the status table supersedes their old
 next steps.

@@ -18,8 +18,9 @@ gate, use [Testnet validator acceptance](TESTNET_VALIDATOR_ACCEPTANCE.md).
 
 > **Release status:** The compose files and setup scripts pin `v0.5.0`, the
 > release prepared for the runtime spec 54 / FL protocol 13 no-reward candidate
-> (ADR 0088, matching `protocol/current-capabilities.json`). Prebuilt pulls
-> require the published `v0.5.0` GitHub Release and public GHCR images; when
+> (ADR 0088). Compare this release with the [checkout manifest](../protocol/current-capabilities.json).
+> A checkout requiring spec 55 / FL 14 needs matching builds of every component.
+> Prebuilt pulls require the published `v0.5.0` release and public GHCR images. When
 > running from source before the release is published or when testing local
 > changes, build images on each host as described in
 > [Building from source](#building-from-source-current-deployment-path) and

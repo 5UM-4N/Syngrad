@@ -964,9 +964,10 @@ exclude i from the vector aggregation if outlier_i > OutlierCoordBudget
 member of the frozen cohort. `RoundAuditPending` keeps the phase at
 SeedFinalized, so neither a proposal nor a data-plane recovery plan is allowed.
 Only final PASS for every participant (after the challenge lifecycle) releases
-the unchanged cohort. A final FAIL or unresolved 1600-block deadline closes
-this round. MAD labels never authorize individual exclusion, mask recovery or
-punishment. Existing auditable misconduct is sanctioned by the audit path.
+the unchanged cohort. A final FAIL or expiry of the runtime's
+`AnomalyAuditTimeoutBlocks` closes the round. This timeout is 1,600 blocks
+at spec 54 and 2,000 at spec 55. MAD labels never authorize individual
+exclusion, mask recovery or punishment. Existing auditable misconduct is sanctioned by the audit path.
 `AbortedAuditEpochs` prevents a released epoch barrier from masquerading as a
 successful aggregate at reward settlement; unresolved evidence and subsequent
 delivery timeout do not imply leader or worker misconduct.
@@ -1180,8 +1181,8 @@ State these plainly; they do not go away.
 
 ## 7. Parameter appendix
 
-Deployed values, as of spec 54 / FL protocol 13 (see
-`protocol/current-capabilities.json` as the machine-checked authority).
+For the runtime and network protocol versions, see the
+[capability manifest](../protocol/current-capabilities.json).
 
 | Parameter | Deployed | Rationale |
 |---|---|---|

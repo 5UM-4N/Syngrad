@@ -7,7 +7,7 @@ universal proof for arbitrary computation.
 
 ## Architecture and current boundaries
 
-> **Status note (runtime spec 54 / FL protocol 13):** The table below records
+> The table below records
 > the initial milestone boundary alongside the subsequent native compute market
 > (`compute-settlement`, `compute-economics`, `compute-governance`, PostgreSQL
 > scheduler, fenced OCI execution, and `byte-lm-13m-replay-v1` /
