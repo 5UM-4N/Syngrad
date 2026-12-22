@@ -592,6 +592,89 @@ def _seal_store_payload(store: PreparedPayloadStore, path: str) -> None:
     )
 
 
+@pytest.mark.parametrize(
+    "cap, limit, filename",
+    [
+        ("_MAX_BINARY_READ_BYTES", 63, "quantized.bin"),
+        ("_MAX_JSON_READ_BYTES", 8, "manifest.json"),
+    ],
+)
+def test_oversized_prepared_files_fail_before_publication_or_spend(
+    tmp_path, monkeypatch, cap, limit, filename
+):
+    monkeypatch.setattr(prepared_payload_module, cap, limit)
+    monkeypatch.setattr(
+        FLWorker, "_record_privacy_spend", lambda *_: pytest.fail("charged budget")
+    )
+    monkeypatch.setattr(
+        InMemoryChainClient, "submit_commitment", lambda *_: pytest.fail("submitted")
+    )
+    with pytest.raises(ValueError, match=f"{filename} exceeds maximum size"):
+        _committed_round(monkeypatch, tmp_path)
+    assert not list((tmp_path / "prepared-payloads").rglob("manifest.json"))
+
+
+def test_prepared_vector_at_limit_survives_seal_and_restart(tmp_path, monkeypatch):
+    monkeypatch.setattr(prepared_payload_module, "_MAX_BINARY_READ_BYTES", 64)
+    config, chain, _, original = _committed_round(monkeypatch, tmp_path)
+    recovered = FLWorker(config, chain).recover_prepared_v2_round(
+        epoch=EPOCH, shard_index=SHARD
+    )
+    assert recovered.v2_update["quantized_values"] == original.v2_update["quantized_values"]
+
+
+def test_replay_write_failure_does_not_spend_or_submit(tmp_path, monkeypatch):
+    def fail_seal(*args):
+        raise OSError("seal failed")
+
+    monkeypatch.setattr(prepared_payload_module, "_replace_fsynced", fail_seal)
+    monkeypatch.setattr(
+        FLWorker, "_record_privacy_spend", lambda *_: pytest.fail("charged budget")
+    )
+    monkeypatch.setattr(
+        InMemoryChainClient, "submit_commitment", lambda *_: pytest.fail("submitted")
+    )
+    with pytest.raises(OSError, match="seal failed"):
+        _committed_round(monkeypatch, tmp_path)
+
+
+def test_crash_before_charge_cannot_replay_an_unsubmitted_vector(tmp_path, monkeypatch):
+    def interrupt(worker, steps):
+        raise RuntimeError("interrupted before charge")
+
+    monkeypatch.setattr(FLWorker, "_record_privacy_spend", interrupt)
+    monkeypatch.setattr(
+        InMemoryChainClient, "submit_commitment", lambda *_: pytest.fail("submitted")
+    )
+    with pytest.raises(RuntimeError, match="interrupted before charge"):
+        _committed_round(monkeypatch, tmp_path)
+    journal, = (tmp_path / "prepared-payloads").rglob("replay.json")
+    assert json.loads(journal.read_text())["state"] == "prepared"
+    config = FLConfig()
+    config.chain.task_id = TASK_ID
+    config.worker.worker_id = WORKER_ID
+    restarted = FLWorker(config, InMemoryChainClient())
+    with pytest.raises(PreparedPayloadRecoveryError, match="no matching finalized"):
+        restarted.recover_prepared_v2_round(epoch=EPOCH, shard_index=SHARD)
+
+
+def test_oversized_replay_transition_preserves_last_readable_state(tmp_path, monkeypatch):
+    store = PreparedPayloadStore(str(tmp_path / "prepared"))
+    path = _save_store_payload(store, task_id=TASK_ID, epoch=EPOCH)
+    _seal_store_payload(store, path)
+    store.transition_replay(path, "submitting")
+    journal = Path(path) / "replay.json"
+    original = journal.read_bytes()
+    monkeypatch.setattr(
+        prepared_payload_module, "_MAX_JSON_READ_BYTES",
+        max(len(original), (Path(path) / "manifest.json").stat().st_size),
+    )
+    with pytest.raises(ValueError, match="replay.json exceeds maximum size"):
+        store.transition_replay(path, "committed", submission_index="x" * 2048)
+    assert journal.read_bytes() == original
+    assert store.load_replay_path(path)["replay"]["state"] == "submitting"
+
+
 def test_settled_prune_is_task_exact_and_unknown_results_retain(tmp_path):
     store = PreparedPayloadStore(str(tmp_path / "prepared"))
     _save_store_payload(store, task_id=41, epoch=7)

@@ -29,7 +29,7 @@ elif os.name == "nt":  # pragma: no cover - exercised on Windows workers
     import msvcrt
 
 from .payload_manifest import PAYLOAD_PROTOCOL_VERSION, build_payload_manifest
-from .sketch import decode_int_vector, encode_int_vector
+from .sketch import DEFAULT_VECTOR_INT_BYTES, decode_int_vector, encode_int_vector
 
 _PAYLOAD_STATE_VERSION = 2
 _REPLAY_SCHEMA = "flchain-prepared-payload-replay-v1"
@@ -192,7 +192,16 @@ _MAX_BINARY_READ_BYTES = 512 * 1024 * 1024
 _MAX_JSON_READ_BYTES = 64 * 1024 * 1024
 
 
-def _read_binary(path: str, *, max_bytes: int = _MAX_BINARY_READ_BYTES) -> bytes:
+def _check_write_size(name: str, size: int, maximum: int) -> None:
+    if size > maximum:
+        raise ValueError(
+            f"prepared payload {name} exceeds maximum size ({size} > {maximum} bytes)"
+        )
+
+
+def _read_binary(path: str, *, max_bytes: int | None = None) -> bytes:
+    if max_bytes is None:
+        max_bytes = _MAX_BINARY_READ_BYTES
     flags = os.O_RDONLY | getattr(os, "O_BINARY", 0)
     if hasattr(os, "O_NOFOLLOW"):
         flags |= os.O_NOFOLLOW
@@ -268,13 +277,15 @@ def _encode_replay(metadata: dict[str, Any]) -> bytes:
     body = dict(metadata)
     body.pop("journal_digest", None)
     body["journal_digest"] = hashlib.sha256(_canonical_json(body)).hexdigest()
-    return _canonical_json(body)
+    data = _canonical_json(body)
+    _check_write_size("replay.json", len(data), _MAX_JSON_READ_BYTES)
+    return data
 
 
 def _decode_replay(path: str) -> dict[str, Any]:
     try:
         raw = json.loads(
-            _read_binary(path).decode("utf-8"),
+            _read_binary(path, max_bytes=_MAX_JSON_READ_BYTES).decode("utf-8"),
             object_pairs_hook=_reject_duplicate_json_fields,
         )
     except (
@@ -607,7 +618,17 @@ class PreparedPayloadStore:
             prepared_payload["vector_length"],
             maximum=0xFFFF_FFFF,
         )
+        # Each full-vector file must be readable on restart, independently
+        # of the (usually much smaller) transport chunk size. Check before
+        # encoding either vector or creating a staging directory.
+        _check_write_size(
+            "quantized.bin", len(quantized_values) * DEFAULT_VECTOR_INT_BYTES,
+            _MAX_BINARY_READ_BYTES,
+        )
+        _check_write_size("salts.bin", len(salts) * 16, _MAX_BINARY_READ_BYTES)
         chunks = tuple(bytes(item) for item in prepared_payload["chunks"])
+        for index, chunk in enumerate(chunks):
+            _check_write_size(f"chunk {index}", len(chunk), _MAX_BINARY_READ_BYTES)
         root = _require_hash("payload_root", prepared_payload["payload_root"])
         update_root_bytes = _require_hash("update_root", update_root)
         cohort_hash = _require_hash("cohort_hash", prepared_payload["cohort_hash"])
@@ -698,6 +719,29 @@ class PreparedPayloadStore:
                 raise RuntimeError("existing prepared payload differs from retry")
             return target
 
+        metadata = {
+            "version": _PAYLOAD_STATE_VERSION,
+            "protocol_version": PAYLOAD_PROTOCOL_VERSION,
+            "worker_id": worker_id,
+            "task_id": int(task_id),
+            "epoch": int(epoch),
+            "shard_index": int(shard_index),
+            "vector_length": len(quantized_values),
+            "total_chunks": len(chunks),
+            "payload_root": root.hex(),
+            "masked_payload_hash": masked_hash.hex(),
+            "update_root": update_root_bytes.hex(),
+            "cohort_hash": cohort_hash.hex(),
+            "threshold_context_id": threshold_context_id,
+            "chunk_hashes": [item.hex() for item in manifest.chunk_hashes],
+            "stream_hashes": {
+                peer: digest.hex()
+                for peer, digest in sorted(stream_hashes.items())
+            },
+        }
+        manifest_bytes = _canonical_json(metadata)
+        _check_write_size("manifest.json", len(manifest_bytes), _MAX_JSON_READ_BYTES)
+
         stage = tempfile.mkdtemp(prefix=".stage-", dir=self.directory)
         try:
             os.chmod(stage, 0o700)
@@ -710,30 +754,7 @@ class PreparedPayloadStore:
                 encode_int_vector(quantized_values),
             )
             _write_fsynced(os.path.join(stage, "salts.bin"), b"".join(salt_bytes))
-            metadata = {
-                "version": _PAYLOAD_STATE_VERSION,
-                "protocol_version": PAYLOAD_PROTOCOL_VERSION,
-                "worker_id": worker_id,
-                "task_id": int(task_id),
-                "epoch": int(epoch),
-                "shard_index": int(shard_index),
-                "vector_length": len(quantized_values),
-                "total_chunks": len(chunks),
-                "payload_root": root.hex(),
-                "masked_payload_hash": masked_hash.hex(),
-                "update_root": update_root_bytes.hex(),
-                "cohort_hash": cohort_hash.hex(),
-                "threshold_context_id": threshold_context_id,
-                "chunk_hashes": [item.hex() for item in manifest.chunk_hashes],
-                "stream_hashes": {
-                    peer: digest.hex()
-                    for peer, digest in sorted(stream_hashes.items())
-                },
-            }
-            _write_fsynced(
-                os.path.join(stage, "manifest.json"),
-                json.dumps(metadata, sort_keys=True, separators=(",", ":")).encode(),
-            )
+            _write_fsynced(os.path.join(stage, "manifest.json"), manifest_bytes)
             _fsync_directory(chunks_dir)
             _fsync_directory(stage)
             try:
