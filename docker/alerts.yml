@@ -16,25 +16,27 @@ groups:
 
   - name: flchain-audits
     rules:
+      # The monitor exports cumulative chain counts as gauges. A recovery
+      # stops their growth but does not erase the events already recorded.
       - alert: FLChainAuditsWithoutCommittee
-        expr: flchain_audits_without_committee > 0
+        expr: delta(flchain_audits_without_committee[15m]) > 0
         for: 2m
         labels:
           severity: critical
           component: fl-pow
         annotations:
-          summary: "Selected PoTT audits have no assigned committee"
-          description: "flchain_audits_without_committee is {{ $value }}. Verify verifier pool size and runtime profile fingerprint alignment."
+          summary: "Committee assignment failed for a recent PoTT audit"
+          description: "The count rose in the past 15 minutes. Check the verifier pool size and runtime fingerprints."
 
       - alert: FLChainInconclusiveAuditsSpike
-        expr: delta(flchain_inconclusive_audits[15m]) >= 3 or flchain_inconclusive_audits >= 5
+        expr: delta(flchain_inconclusive_audits[15m]) >= 3
         for: 5m
         labels:
           severity: warning
           component: fl-pow
         annotations:
           summary: "Spike in inconclusive PoTT audits"
-          description: "flchain_inconclusive_audits reached {{ $value }}. Investigate verifier infrastructure, reveal store availability, or runtime profile drift."
+          description: "The estimated increase over 15 minutes is {{ $value }}. Check verifier infrastructure, reveal storage and runtime profiles."
 
   - name: flchain-consensus
     rules:

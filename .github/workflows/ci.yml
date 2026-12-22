@@ -525,6 +525,12 @@ jobs:
       - name: Validate default compose config
         run: docker compose -f docker/docker-compose.yml config > /dev/null
 
+      - name: Test audit alerts and recovery
+        run: |
+          docker run --rm --network none --entrypoint /bin/promtool \
+            -v "$PWD/docker:/rules:ro" -w /rules prom/prometheus:v3.5.0 \
+            test rules alerts.test.yml
+
       - name: Host port overrides keep fixed container ports
         env:
           FLCHAIN_RPC_PORT: "19944"
