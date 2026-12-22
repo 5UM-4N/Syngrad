@@ -9,7 +9,6 @@ A queue claim never extends an execution lease or grants payment authority.
 from dataclasses import dataclass
 import hashlib
 import json
-import time
 import uuid
 from typing import Protocol
 from .control import Conflict

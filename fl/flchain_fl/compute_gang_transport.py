@@ -30,7 +30,6 @@ from .compute_distributed import (
     LocalGangTransport,
     RecoveredLocalProcess,
     _canonical,
-    _hash,
     rendezvous_endpoint,
     bound_checkpoint,
     native_rank_environment,

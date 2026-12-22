@@ -4,10 +4,7 @@ from __future__ import annotations
 
 from dataclasses import asdict
 import datetime
-import hashlib
-import http.client
 from io import BytesIO
-import json
 import os
 import socket
 import ssl
@@ -17,7 +14,7 @@ import time
 
 import pytest
 
-from flchain_fl.compute import JobSpec, SQLiteControlPlane
+from flchain_fl.compute import SQLiteControlPlane
 from flchain_fl.compute_api import (
     ComputeAPI,
     IdempotencyJournal,

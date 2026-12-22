@@ -294,7 +294,6 @@ def test_postgres_schema_sql_and_connection_hardening(monkeypatch):
         assert token in schema_sql
 
     calls = []
-    lock_keys = {}
 
     class FakeCursor:
         def __init__(self, rows):
@@ -371,6 +370,7 @@ def test_postgres_schema_sql_and_connection_hardening(monkeypatch):
         assert a._advisory_lock_key != b._advisory_lock_key
         assert a._advisory_lock_key != 731427891
         assert fake_conns[0].locked == [a._advisory_lock_key]
+        assert fake_conns[1].locked == [b._advisory_lock_key]
     finally:
         a.close()
         b.close()

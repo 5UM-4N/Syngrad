@@ -1036,7 +1036,6 @@ def test_service_stores_canonical_receipt_id_enforces_scope_and_dead_letters_bad
     row = db.db.execute("SELECT receipt_id FROM workflow_queue").fetchone()
     assert row["receipt_id"] == "stable-receipt"
     # Missing required scope keys in receipt intent must be rejected.
-    epoch = db.acquire_coordinator("worker", 10)
     with pytest.raises(PermissionError, match="receipt differs"):
         loop._check_intent_scope(
             json.dumps({"receipt_id": "only-id"}), "job", ("r", 3), "unit"

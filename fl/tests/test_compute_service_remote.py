@@ -987,8 +987,19 @@ def test_partial_checkpoint_plan_closes_future_pins_and_late_upload_after_termin
 
 
 def test_postgresql_fence_reader_reuses_connection_and_raises_transient_error(monkeypatch):
-    import psycopg
+    import sys
+    from types import ModuleType
+
     from flchain_fl.compute_service_remote import TransientFenceError
+
+    # Keep this simulated connection test runnable without the optional driver.
+    psycopg = ModuleType("psycopg")
+    psycopg.OperationalError = type("OperationalError", (Exception,), {})
+    psycopg.InterfaceError = type("InterfaceError", (Exception,), {})
+    rows = ModuleType("psycopg.rows")
+    rows.dict_row = object()
+    monkeypatch.setitem(sys.modules, "psycopg", psycopg)
+    monkeypatch.setitem(sys.modules, "psycopg.rows", rows)
 
     connects = []
     fail_mode = [False]
@@ -1028,7 +1039,7 @@ def test_postgresql_fence_reader_reuses_connection_and_raises_transient_error(mo
         connects.append(dsn)
         return FakeConn()
 
-    monkeypatch.setattr(psycopg, "connect", fake_connect)
+    psycopg.connect = fake_connect
     reader = PostgreSQLFenceReader("postgresql://fake/db", clock=lambda: 100)
     try:
         assert reader(identity) is True
@@ -1037,7 +1048,9 @@ def test_postgresql_fence_reader_reuses_connection_and_raises_transient_error(mo
         fail_mode[0] = True
         with pytest.raises(TransientFenceError):
             reader(identity)
+        assert len(connects) == 2
         fail_mode[0] = False
         assert reader(identity) is True
+        assert len(connects) == 3
     finally:
         reader.close()

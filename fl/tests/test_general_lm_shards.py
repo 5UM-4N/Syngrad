@@ -196,8 +196,9 @@ def test_bound_cas_real_sr25519_journal_and_lost_settlement_response(fixture, tm
         return sr25519.sign(pair, payload)
 
     signer = SimpleNamespace(crypto_type=1, public_key=pair[0], sign=sign)
+    # The encoding vector exercises a nonzero counter. Fixed-price v1 requires zero.
     receipt = replace(
-        ComputeReceipt.from_dict(vector()["receipt"]), provider_key=pair[0]
+        ComputeReceipt.from_dict(vector()["receipt"]), provider_key=pair[0], usage_counter=0
     )
     _, published = publish_output(
         store,
