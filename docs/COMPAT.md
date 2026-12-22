@@ -99,7 +99,7 @@ source hash under the existing `substrate-interface` key. Regenerate calibration
 evidence for the exact worker and verifier image. Flower simulations require
 1.46.x and the general model runner requires Transformers 5.27.1.
 
-## Current candidate: runtime 54 / FL protocol 13
+## Previous candidate: runtime 54 / FL protocol 13
 
 See [ADR 0088](adr/0088-onchain-reward-kill-switch.md). Adds
 `ComputeGovernance.RewardsHalted`, genesis `rewardsHalted` and appended Action
@@ -121,7 +121,7 @@ overflow without recording reward audit tallies for those tasks. It defaults
 to false and is removed with worker settlement state. Existing overflow
 failure tallies remain recognized, so no storage rewrite is required.
 
-Python accepts spec 54 only; its switch query fails closed and task creation
+The spec 54 client accepted only that runtime. Its switch query fails closed and task creation
 refuses nonzero budgets while halted. FL protocol stays 13: no wire, receipt
 or proof-domain change.
 
