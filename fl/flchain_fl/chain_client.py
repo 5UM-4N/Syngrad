@@ -6120,13 +6120,13 @@ def _describe_dispatch_error(substrate: Any, dispatch_error: Any) -> str:
     summary = f"Module(index={module_index}, error={error_index}"
     if name:
         summary += f", name={name}"
-    message = f"{summary}); raw={dispatch_error}"
+    summary += ")"
     if name == "InsufficientCommitmentCollateral":
-        message += (
+        summary += (
             " — worker lacks free balance to reserve per-commitment collateral (K); "
             "inspect free vs. reserved balance via System.Account before retrying"
         )
-    return message
+    return f"{summary}; raw={dispatch_error}"
 
 
 def _normalize_extrinsic_hash(value: Any) -> str:
